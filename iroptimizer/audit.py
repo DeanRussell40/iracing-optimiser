@@ -320,10 +320,10 @@ def nvidia_items(read: Callable = read_nvidia_profiles) -> list[dict]:
         if sid == 0x00198FFF and v == 0:
             level, note = "bad", "With the shader cache off, iRacing rebuilds shaders every session, which stutters."
         elif sid == 0x1194F158:
-            level, note, test = "test", ("G-SYNC smooths uneven frame times without V-Sync's tearing trade-off, on "
-                                         "monitors that support it."), {"a": "G-Sync off", "b": "G-Sync on"}
+            note = ("Shown for reference. Off is a valid choice for the lowest latency; on, it hides tearing. "
+                    "On a window spread over three separate screens it often can't engage anyway.")
         elif sid == 0x10A879CF and v == 4:
-            note = "With fixed refresh the monitors don't use G-SYNC, whatever G-SYNC mode says. The G-SYNC test covers both."
+            note = "With fixed refresh the monitors don't use G-SYNC, whatever G-SYNC mode says."
         elif sid == 0x0005F543:
             level, note, test = "test", "Changes latency and sometimes 1% lows. Worth one test.", \
                 {"a": "Low latency off", "b": "Low latency on"}

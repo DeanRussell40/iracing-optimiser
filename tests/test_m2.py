@@ -73,6 +73,16 @@ def test_predict_caps_uncapped_gpu_bound():
     assert not abtest.predict_caps([10.0] * 50)["available"]
 
 
+def test_predict_caps_does_not_report_the_floor_as_the_ceiling():
+    # Like the 28 Nov baseline: ~125 average, 1% low ~98, 0.1% low ~91
+    fts = [7.6] * 9000 + [8.6] * 700 + [9.8] * 200 + [10.2] * 90 + [11.0] * 10
+    c = abtest.predict_caps(fts, refresh_hz=240)
+    assert c["best"] <= 100          # no-dip cap is set by the busiest 1%
+    assert c["usual"] >= 110         # but the PC meets a much higher cap almost all of the time
+    assert round(c["avg_fps"]) >= 120
+    assert "not the most your PC can do" in c["text"] and "hope" not in c["text"]
+
+
 def test_choose_respects_focus_and_stability():
     C = abtest.Candidate
     cands = [C("fast", 120, 2, True, 110), C("mid", 100, 5, True, 92), C("pretty", 80, 9, True, 75),
@@ -90,7 +100,7 @@ def test_surface_triple_non_surround():
             for x in (0, 2560, 5120)]
     s = winsys.describe_surface({"left": 0, "top": 0, "width": 7680, "height": 1440}, mons)
     assert s["monitors"] == 3 and s["width"] == 7680 and s["refresh"] == [240]
-    assert "G-Sync" in s["note"] and not s["surround"]
+    assert "separate monitors" in s["note"] and "G-Sync" not in s["note"] and not s["surround"]
     surround = winsys.describe_surface({"left": 0, "top": 0, "width": 7680, "height": 1440},
                                        [{"left": 0, "top": 0, "width": 7680, "height": 1440, "refresh": 144}])
     assert surround["surround"] and "note" not in surround
@@ -188,7 +198,7 @@ def test_sync_note_flags_tearing():
     frs = [Frame(t=i, frametime=11.6, present_mode="Hardware: Independent Flip", allows_tearing=True, sync_interval=0)
            for i in range(200)]
     pm = metrics.present_mode_summary(frs)
-    assert "tearing" in pm["sync_note"] and "does not show that G-Sync" in pm["note"]
+    assert "tearing" in pm["sync_note"] and "G-Sync" not in pm["sync_note"] + pm["note"]
 
 
 # ---------------------------------------------------------------- helper processes (WebView2 and friends)

@@ -123,8 +123,60 @@ def _tearing(b: dict) -> bool:
     return "tearing" in (b["present_mode"].get("sync_note") or "").lower()
 
 
-def _gsync_tested(history: list[dict]) -> bool:
-    return any("g-sync" in n.lower() or "gsync" in n.lower() for b in history for n in b["variants"])
+TEARING_NOTE = ("Frames go to the screens as soon as they're ready, for the lowest latency. That's a valid choice "
+                "and nothing to fix. The trade is occasional tearing lines; if you never notice them, leave it.")
+
+
+# Rough GPU tiers, for context only. Relative to an RTX 4090 = 100 at high resolution (public 4K averages).
+GPU_TIERS = (
+    ("5090", 125, "top"), ("4090", 100, "top"), ("5080", 82, "top"), ("4080", 76, "top"),
+    ("7900 xtx", 74, "top"), ("9070 xt", 66, "high"), ("5070 ti", 66, "high"), ("4070 ti", 60, "high"),
+    ("7900 xt", 63, "high"), ("3090", 55, "high"), ("5070", 52, "high"), ("4070 super", 54, "high"),
+    ("4070", 46, "mid"), ("3080", 50, "high"), ("7800 xt", 47, "mid"), ("3070", 37, "mid"),
+    ("4060", 30, "entry"), ("3060", 26, "entry"),
+)
+
+
+def gpu_tier(name: str | None) -> tuple[str, int, str] | None:
+    n = (name or "").lower()
+    for key, score, tier in GPU_TIERS:   # longer, more specific names first where they overlap (see order)
+        if key in n and not (key in ("4070", "5070", "7900 xt") and any(x in n for x in ("ti", "super", "xtx"))):
+            return key, score, tier
+    return None
+
+
+def hardware_verdict(b: dict, m: dict) -> dict | None:
+    """What sets the frame rate, judged against the card and the resolution, never "GPU-bound means bad"."""
+    lim, why = _limit(m)
+    surf = b.get("surface") or {}
+    mp = (surf["width"] * surf["height"] / 1e6) if surf.get("width") and surf.get("height") else None
+    gpu = ((b.get("gpus") or [{}])[0] or {}).get("name") or ""
+    short = gpu.replace("NVIDIA GeForce ", "").replace("AMD Radeon ", "").strip() or "Your graphics card"
+    t = gpu_tier(gpu)
+    res = (f"{surf['width']}×{surf['height']} is {mp:.1f} million pixels a frame"
+           + (f", {mp / 8.29:.1f}× a 4K screen" if mp >= 7 else "") if mp else "")
+    avg = m.get("avg_fps")
+    if lim == "GPU":
+        if t and t[2] == "top":
+            card = f"{short} is a top-tier card, so this is the card working flat out, not a weakness."
+        elif t:
+            card = f"{short} is a {t[2]}-tier card."
+        else:
+            card = "That's the card working flat out."
+        text = (f"In this scene the graphics card sets the frame rate ({why}). {res + '. ' if res else ''}"
+                f"At that resolution any card is the limit at {_fmt(avg)} fps; {card} No hardware change is "
+                "needed. More frames here come from graphics settings, which the graphics tests measure.")
+        return {"level": "good" if t and t[2] in ("top", "high") else "info",
+                "title": "Graphics card working flat out (normal at this resolution)", "text": text}
+    if lim == "CPU":
+        return {"level": "info", "title": "In this scene the processor sets the frame rate",
+                "text": f"The {why}. That's typical for iRacing with many cars on screen, even on the fastest gaming "
+                        "processors. Lighter graphics won't add many frames here; fewer cars drawn will."}
+    if lim == "Mixed":
+        return {"level": "info", "title": "Neither part is clearly the limit",
+                "text": f"{why[0].upper() + why[1:]}: the graphics card and processor take turns setting the pace. "
+                        "That's normal and not a fault."}
+    return None
 
 
 # ---------------------------------------------------------------------------- next step and findings
@@ -142,9 +194,6 @@ def next_step(history: list[dict]) -> dict:
     if last["suspects"] and not _find_ab(history, BG_PAUSED):
         return {"test": "background", "label": "Test background apps",
                 "why": "Busy apps were seen during the last test. Find out if they cost you smoothness."}
-    if _tearing(last) and not _gsync_tested(history):
-        return {"test": "guided", "label": "Test G-Sync on vs off", "a": "G-Sync off", "b": "G-Sync on",
-                "why": "Frames are shown with tearing. The app will tell you when to switch G-Sync."}
     return {"test": "repeat", "label": "Measure again",
             "why": "Check where your PC stands now. Compare it with the earlier runs on Results."}
 
@@ -195,29 +244,21 @@ def findings(history: list[dict], elevation_problem: str | None = None) -> list[
                 add(level, f"{c['variant']} vs {c['baseline']}", c["verdict_text"])
 
     if _tearing(last):
-        act = None if _gsync_tested(history) else {"id": "test:guided:G-Sync off:G-Sync on", "label": "Test G-Sync"}
-        add("warn", "Frames are shown with tearing", last["present_mode"].get("sync_note", ""), act)
+        add("info", "V-Sync is off, tearing allowed (your choice)", TEARING_NOTE)
 
     sa = last.get("stutter_attribution") or {}
     if sa.get("count") and sa.get("text"):
         add("warn" if sa["count"] >= 3 else "info", "What was busy during stutters", sa["text"])
 
     name, m = current_state(last)
-    lim, why = _limit(m)
-    if lim == "GPU":
-        add("info", "In this scene the graphics card sets the frame rate",
-            f"It is {why}. That's normal on three 1440p screens, which is 11 million pixels a frame, even for a "
-            "top graphics card. It says nothing is wrong with the card. It describes this scene only: a packed "
-            "race start can shift the limit to the processor. More frames here come from lighter graphics "
-            "settings, and a frame cap just below what it holds keeps pacing even.")
-    elif lim == "CPU":
-        add("info", "In this scene the processor sets the frame rate",
-            f"The {why}. That's typical for iRacing with many cars on screen. Lighter graphics settings won't add "
-            "many frames here; fewer cars drawn will.")
+    hw = hardware_verdict(last, m)
+    if hw:
+        add(hw["level"], hw["title"], hw["text"])
     caps = last["caps"]
     if caps.get("available") and caps.get("text"):
-        add("info", f"Your PC holds a {caps['best']} FPS cap" if caps.get("best") else "No steady frame cap found",
-            caps["text"])
+        avg = caps.get("avg_fps")
+        add("info", (f"You run this replay at {avg:.0f} FPS, dipping to {caps['low1_fps']:.0f} in the busiest moments"
+                     if avg and caps.get("low1_fps") else "FPS caps on this replay"), caps["text"])
     return out
 
 
@@ -233,14 +274,9 @@ def summary(history: list[dict]) -> tuple[str, list[str]]:
     surf = last["surface"]
     where = f" across {surf['width']} × {surf['height']}" if surf.get("width") else ""
     paras = []
-    load = {"GPU": f"In this scene the graphics card sets the frame rate ({why}) at about "
-                   f"{_fmt(m.get('avg_fps'))} fps{where}, with the processor to spare. That's normal at this "
-                   "resolution and isn't a fault; a busier scene can make the processor the limit instead.",
-            "CPU": f"In this scene the processor sets the frame rate ({why}) at about {_fmt(m.get('avg_fps'))} "
-                   f"fps{where}. The graphics card is waiting on it.",
-            "Mixed": f"Neither part is clearly the limit ({why}) at about {_fmt(m.get('avg_fps'))} fps{where}."
-            }.get(lim, f"About {_fmt(m.get('avg_fps'))} fps{where}. GPU load wasn't measured.")
-    paras.append(load)
+    hw = hardware_verdict(last, m)
+    paras.append(f"About {_fmt(m.get('avg_fps'))} fps{where}, 1% low {_fmt(m.get('low1_fps'))}. "
+                 + (hw["text"] if hw else "GPU load wasn't measured."))
     headline = f"Your PC runs this replay at {_fmt(m.get('avg_fps'))} fps"
     bg = _find_ab(history, BG_PAUSED)
     if bg and bg[1]["verdict"] == "better":
@@ -254,9 +290,6 @@ def summary(history: list[dict]) -> tuple[str, list[str]]:
         paras.append(bg[1]["verdict_text"])
     elif last["suspects"]:
         paras.append("Busy background apps were seen (" + ", ".join(last["suspects"][:4]) + "). Not tested yet.")
-    if _tearing(last):
-        paras.append("Frames are shown with tearing. The app can't read whether G-Sync is on, so "
-                     + ("the G-Sync test has the answer." if _gsync_tested(history) else "test G-Sync on vs off next."))
     if last["repeatability"].get("verdict") == "capped":
         paras.append("The last baseline was capped, so it shows the cap rather than what the PC can do.")
     paras.append("No graphics settings have been changed by the app, so there are no compromises to report yet.")

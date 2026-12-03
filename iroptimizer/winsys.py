@@ -314,8 +314,7 @@ def describe_surface(win: dict | None, mons: list[dict]) -> dict:
             "surround": surround}
     if len(cov) > 1:
         info["note"] = (f"iRacing renders one {win['width']}x{win['height']} window across {len(cov)} separate "
-                        "monitors (not NVIDIA Surround). G-Sync usually can't run on a window spanning several "
-                        "displays, so expect it to be off or only on one screen.")
+                        "monitors (not NVIDIA Surround).")
     return info
 
 

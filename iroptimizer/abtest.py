@@ -99,15 +99,30 @@ HOLD_PCT = 99.0      # a cap is "held" when at least this share of frames finish
 HOLD_SLACK = 1.02    # 2% tolerance on the interval
 
 
-def predict_caps(frametimes_ms: list[float], refresh_hz: float | None = None) -> dict:
-    """Which frame caps this PC would hold, from an UNCAPPED run's frame times.
+MOSTLY_PCT = 95.0    # a cap is "mostly held" when it is met this share of the time; the misses are brief dips
 
-    Conservative: a cap also frees GPU time, which usually trims the slow tail further, so a cap predicted to
-    hold will hold, and one just above it might too. Verify the chosen cap with a capped run.
+
+def _pctl(sorted_vals: list[float], p: float) -> float:
+    k = (len(sorted_vals) - 1) * p / 100
+    lo = int(k)
+    hi = min(lo + 1, len(sorted_vals) - 1)
+    return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (k - lo)
+
+
+def predict_caps(frametimes_ms: list[float], refresh_hz: float | None = None) -> dict:
+    """Which frame caps this PC would meet, from an UNCAPPED run's frame times.
+
+    Reports three things, because one number misleads: the frame rate the PC actually runs at, the highest cap it
+    meets most of the time (MOSTLY_PCT of the time, the misses being brief dips in busy moments), and the highest
+    cap it meets with no misses at all (HOLD_PCT of frames). The no-miss cap is a floor, not a ceiling: it is set
+    by the busiest 1% of the replay. "Held" is measured by time on screen, so a few long frames count for what
+    they cost.
+    Conservative: a cap also frees GPU time, which usually trims the slow tail further. Verify with a capped run.
     """
     if len(frametimes_ms) < 100:
         return {"available": False}
     n = len(frametimes_ms)
+    total = sum(frametimes_ms) or 1.0
     top = (refresh_hz - 3) if refresh_hz else max(CAP_CANDIDATES)
     rows = []
     for cap in CAP_CANDIDATES:
@@ -115,13 +130,38 @@ def predict_caps(frametimes_ms: list[float], refresh_hz: float | None = None) ->
             continue
         limit = 1000 / cap * HOLD_SLACK
         held = 100 * sum(1 for f in frametimes_ms if f <= limit) / n
-        rows.append({"cap": cap, "held_pct": held, "holds": held >= HOLD_PCT})
+        held_time = 100 * sum(f for f in frametimes_ms if f <= limit) / total
+        rows.append({"cap": cap, "held_pct": held, "held_time_pct": held_time, "holds": held >= HOLD_PCT,
+                     "mostly": held_time >= MOSTLY_PCT})
+    srt = sorted(frametimes_ms)
+    avg = 1000 * n / total
+    low1 = 1000 / _pctl(srt, 99)
     holding = [r["cap"] for r in rows if r["holds"]]
+    mostly = [r["cap"] for r in rows if r["mostly"]]
     best = max(holding) if holding else None
-    return {"available": True, "rows": rows, "best": best, "refresh": refresh_hz,
-            "text": (f"Your PC holds a cap of {best} FPS on this replay ({HOLD_PCT:.0f}% of frames inside "
-                     f"{1000 / best:.1f} ms). Higher caps would be missed in busy moments." if best else
-                     "No cap from 60 FPS up is held on this replay: the PC can't keep a steady frame rate here.")}
+    usual = max(mostly) if mostly else None
+    by_cap = {r["cap"]: r for r in rows}
+    if usual and best and usual > best:
+        r = by_cap[usual]
+        text = (f"Uncapped, this replay runs at {avg:.0f} FPS on average. A {usual} FPS cap would be met "
+                f"{r['held_time_pct']:.0f}% of the time; the rest are short dips in the busiest moments, down to "
+                f"about {low1:.0f} FPS (your 1% low). A cap with no dips at all would have to be {best} FPS. "
+                f"That's the floor of the busiest moments, not the most your PC can do.")
+    elif best:
+        text = (f"Uncapped, this replay runs at {avg:.0f} FPS on average, and a {best} FPS cap would be met with "
+                f"no dips ({HOLD_PCT:.0f}% of frames on time), even in the busiest moments.")
+    elif usual:
+        text = (f"Uncapped, this replay runs at {avg:.0f} FPS on average. A {usual} FPS cap would be met "
+                f"{by_cap[usual]['held_time_pct']:.0f}% of the time, with dips to about {low1:.0f} FPS in the "
+                f"busiest moments.")
+    else:
+        text = (f"Uncapped, this replay runs at {avg:.0f} FPS on average, with dips to about {low1:.0f} FPS. No "
+                f"cap from 60 FPS up is met 95% of the time here.")
+    if usual and usual < 120 and 120 in by_cap and avg >= 110:
+        text += (f" A 120 FPS cap would be met {by_cap[120]['held_time_pct']:.0f}% of the time; below that it "
+                 f"simply runs a little under 120, which is a smoothness choice, not a fault.")
+    return {"available": True, "rows": rows, "best": best, "usual": usual, "avg_fps": avg, "low1_fps": low1,
+            "refresh": refresh_hz, "text": text}
 
 
 # ---------------------------------------------------------------------------- focus slider
