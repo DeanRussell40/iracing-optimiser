@@ -655,8 +655,7 @@ def render_report(s: dict) -> str:
         sync = f"<p><b>{e(pm['sync_note'])}</b></p>" if pm.get("sync_note") else ""
         pm_html = (f"<p style='color:{pcol}'><b>{e(pm['dominant'])}</b> ({pm['dominant_pct']:.0f}% of frames)</p>"
                    f"<p>{e(pm['note'])}</p>{sync}<p class=m>All modes: {modes}. Sync interval: {_f(pm['sync_interval'], 0)}. "
-                   f"Tearing allowed: {_f(pm['allows_tearing_pct'], 0)}% of frames. The app can't read whether G-Sync "
-                   "is on; turn on NVIDIA's G-SYNC indicator to check each screen.</p>")
+                   f"Tearing allowed: {_f(pm['allows_tearing_pct'], 0)}% of frames.</p>")
     else:
         pm_html = "<p>PresentMon did not report a present mode in this capture.</p>"
     surf = s.get("surface") or {}

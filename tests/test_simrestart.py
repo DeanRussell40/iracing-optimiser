@@ -186,7 +186,11 @@ def test_floor_uses_second_worst_run():
 def test_floor_verdicts():
     assert floors.verdict([98] * 5, [135] * 5)["verdict"] == "reachable"
     v = floors.verdict([98] * 5, [110, 111, 112, 113, 114])
-    assert v["verdict"] == "not_reachable" and "CPU or the sim" in v["text"] and v["lowest"] == 111
+    assert v["verdict"] == "not_reachable" and "graphics help" in v["text"] and v["lowest"] == 111
+    # Like Dean's PC: the lowest graphics barely lift the busiest moments, so the answer is "keep your settings"
+    v = floors.verdict([98] * 5, [99, 100, 101, 100, 99], 120, [125] * 5, [150] * 5)
+    assert v["verdict"] == "not_reachable" and "keep them" in v["text"]
+    assert "On average you run 125 FPS" in v["text"] and "What it means" in v["text"]
     assert floors.verdict([125] * 5, [140] * 5)["verdict"] == "met"
     assert floors.verdict([], [140])["verdict"] == "unknown"
 

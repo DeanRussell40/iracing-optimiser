@@ -296,8 +296,8 @@ class Api:
                     "Closes iRacing and reopens the same replay between runs, and checks a restart alone doesn't "
                     "change the numbers. The other three rely on that.", "About 20 minutes, 4 reopens."),
         "floorprobe": ("Graphics floor check",
-                       "Your graphics against the lowest. Shows whether graphics alone can reach your frame rate, or "
-                       "whether the CPU or the sim is the limit.", "About 25 minutes, 6 reopens."),
+                       "Your graphics against the lowest, in the busiest moments of the replay. Tells you whether "
+                       "your graphics settings cause the dips (and are worth lowering) or not (keep them).", "About 25 minutes, 6 reopens."),
         "costrank": ("What costs the most frames",
                      "Lowers each graphics setting one step, one at a time, and ranks them by frames gained.",
                      "About 1.5 hours, around 17 reopens."),
@@ -800,9 +800,9 @@ class Api:
                         full = json.loads((Path(bdir) / "summary.json").read_text(encoding="utf-8"))
                     except (OSError, ValueError):
                         full = {}
-                    lows = floors.lows_by_variant(full)
+                    lows, avgs = floors.lows_by_variant(full), floors.avgs_by_variant(full)
                     fv = floors.verdict(lows.get("Your settings") or [], lows.get("Lowest graphics") or [],
-                                        job.floor)
+                                        job.floor, avgs.get("Your settings"), avgs.get("Lowest graphics"))
                     lines.insert(0, fv["text"])
                     self._save_floor(fv)
                 job.result = {"id": Path(bdir).name, "lines": [x for x in lines if x],
