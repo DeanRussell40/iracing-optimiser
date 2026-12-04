@@ -254,6 +254,31 @@ def _cap_size(cap) -> int | None:
         return None
 
 
+def _merge_parts(raw_csv: Path, parts: list[Path]) -> None:
+    """Appends the frame logs of later recorders (one per sim process) to the first one, under its header."""
+    import csv as _csv
+    for part in parts:
+        if not part.is_file():
+            continue
+        try:
+            with open(part, newline="", encoding="utf-8", errors="replace") as fi:
+                rd = _csv.DictReader(fi)
+                rows = list(rd)
+                if not raw_csv.is_file() or raw_csv.stat().st_size == 0:
+                    with open(raw_csv, "w", newline="", encoding="utf-8") as fo:
+                        w = _csv.DictWriter(fo, fieldnames=rd.fieldnames or [], extrasaction="ignore")
+                        w.writeheader()
+                        w.writerows(rows)
+                else:
+                    with open(raw_csv, newline="", encoding="utf-8", errors="replace") as fh:
+                        head = next(_csv.reader(fh), [])
+                    with open(raw_csv, "a", newline="", encoding="utf-8") as fo:
+                        _csv.DictWriter(fo, fieldnames=head, extrasaction="ignore").writerows(rows)
+            part.unlink()
+        except Exception:
+            pass
+
+
 def _check_capture(cap, size0: int | None, idle: list, label: str) -> None:
     """Stops the test when the frame recorder has died or stopped writing, instead of carrying on with empty runs
     (it happened once: the recorder quit with the first sim restart and a whole test measured nothing)."""
@@ -365,6 +390,22 @@ def run_bench(cfg: BenchConfig, out_root: Path, driver: ReplayDriver, capture_fa
     if not cap.start():
         raise RuntimeError(f"PresentMon could not start: {getattr(cap, 'error', '') or 'unknown error'}. "
                            "If this is a permission problem, use 'Grant permission…' on the Session monitor tab.")
+    caps = [cap]  # one recorder per sim process: PresentMon loses the sim once iRacing is closed and reopened
+    parts: list[Path] = []
+
+    def new_recorder() -> None:
+        nonlocal cap
+        cap.stop()
+        part = bdir / f"presentmon_raw_{len(parts) + 1}.csv"
+        nxt = capture_factory(part)
+        if not nxt.start():
+            raise RuntimeError(f"PresentMon could not start again after iRacing reopened: "
+                               f"{getattr(nxt, 'error', '') or 'unknown error'}. Your settings were put back.")
+        parts.append(part)
+        caps.append(nxt)
+        cap = nxt
+        idle[0] = 0
+
     sampler = sampler or GpuSampler()
     sampler.start()
     bg = background if background is not None else _default_background()
@@ -378,12 +419,17 @@ def run_bench(cfg: BenchConfig, out_root: Path, driver: ReplayDriver, capture_fa
         nonlocal active
         if active == to:
             return False
+        changed = False
         if active is not None and variants[active].revert:
             variants[active].revert()
+            changed = True
         active = None
         if variants[to].apply:
             log(f"Switching to: {variants[to].name}")
             variants[to].apply()
+            changed = True
+        if changed:
+            new_recorder()  # changing settings closes and reopens iRacing; the old recorder has lost the sim
         active = to
         return True
 
@@ -468,6 +514,7 @@ def run_bench(cfg: BenchConfig, out_root: Path, driver: ReplayDriver, capture_fa
             pass
         cap.stop()
         driver.disconnect()
+        _merge_parts(raw_csv, parts)
 
     meta = {
         "bundle_version": BUNDLE_VERSION,
@@ -476,7 +523,7 @@ def run_bench(cfg: BenchConfig, out_root: Path, driver: ReplayDriver, capture_fa
         "config": asdict(cfg) | {"start_frame": start_frame},
         "camera": asdict(cam),
         "variants": [{"name": v.name, "manual": v.manual, "description": v.description} for v in variants],
-        "capture_t0": getattr(cap, "started_at", None),
+        "capture_t0": getattr(caps[0], "started_at", None),
         "windows": windows,
         "gpu_samples": sampler.samples,
         "background_samples": getattr(bg, "samples", []),
