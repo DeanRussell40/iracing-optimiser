@@ -100,7 +100,7 @@ def test_surface_triple_non_surround():
             for x in (0, 2560, 5120)]
     s = winsys.describe_surface({"left": 0, "top": 0, "width": 7680, "height": 1440}, mons)
     assert s["monitors"] == 3 and s["width"] == 7680 and s["refresh"] == [240]
-    assert "separate monitors" in s["note"] and "G-Sync" not in s["note"] and not s["surround"]
+    assert "G-Sync" in s["note"] and "test" in s["note"] and not s["surround"]
     surround = winsys.describe_surface({"left": 0, "top": 0, "width": 7680, "height": 1440},
                                        [{"left": 0, "top": 0, "width": 7680, "height": 1440, "refresh": 144}])
     assert surround["surround"] and "note" not in surround
@@ -198,7 +198,7 @@ def test_sync_note_flags_tearing():
     frs = [Frame(t=i, frametime=11.6, present_mode="Hardware: Independent Flip", allows_tearing=True, sync_interval=0)
            for i in range(200)]
     pm = metrics.present_mode_summary(frs)
-    assert "tearing" in pm["sync_note"] and "G-Sync" not in pm["sync_note"] + pm["note"]
+    assert "tearing" in pm["sync_note"] and "lowest latency" in pm["sync_note"] and "G-Sync" in pm["note"]
 
 
 # ---------------------------------------------------------------- helper processes (WebView2 and friends)

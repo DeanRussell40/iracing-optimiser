@@ -29,9 +29,10 @@ CAP_GPU_SHARE = 0.85
 
 PRESENT_MODE_NOTES = {
     "independent": ("good", "Independent Flip: the game's frames go straight to the display with no compositor "
-                            "delay. Lowest latency."),
+                            "delay, the lowest-latency path. It's also the only path where G-Sync can work, though "
+                            "it doesn't show that G-Sync is on."),
     "composed_flip": ("warn", "Composed Flip: Windows' compositor (DWM) assembles each frame. This usually adds "
-                              "about one refresh of latency. With a window spanning "
+                              "about one refresh of latency and G-Sync may not engage. With a window spanning "
                               "three separate monitors this is expected, because Independent Flip only works on "
                               "one display output."),
     "copy": ("bad", "Copy mode: the slowest, highest-latency path. Usually caused by an overlay, an old "
@@ -73,7 +74,7 @@ def present_mode_summary(frames: list[Frame]) -> dict:
     si = sync.most_common(1)[0][0] if sync else None
     if si == 0 and tear_pct is not None and tear_pct >= 90:
         sync_note = ("V-Sync is off and tearing is allowed: frames reach the screens as soon as they're ready, for "
-                     "the lowest latency. A valid choice; the trade is occasional tearing lines.")
+                     "the lowest latency. The trade is tearing, unless G-Sync is on and working on every screen.")
     elif si and si >= 1:
         sync_note = "V-Sync is on: frames wait for the next refresh. No tearing, but up to a refresh of extra latency."
     else:
