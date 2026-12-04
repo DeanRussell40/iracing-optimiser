@@ -396,10 +396,15 @@ def iracing_items(snap: dict | None, low1: float | None = None) -> list[dict]:
 
 # ---------------------------------------------------------------------------- everything
 
+def _checks() -> list[dict]:
+    from . import checks
+    return checks.run()
+
+
 def run(snapshot: Callable | None = None, windows: Callable = windows_items, nvidia: Callable = nvidia_items,
-        low1: float | None = None) -> dict:
+        low1: float | None = None, extra: Callable = _checks) -> dict:
     items = []
-    for part in (windows, nvidia):
+    for part in (windows, nvidia, extra):
         try:
             items += part()
         except Exception as e:
