@@ -283,3 +283,40 @@ def test_sampler_records_driver_time():
     time.sleep(0.7)
     smp.stop()
     assert smp.samples and "cpu_pct" in smp.samples[-1]["sys"]
+
+
+def test_seek_is_retried_while_a_reopened_replay_loads(tmp_path, monkeypatch):
+    """After a reopen iRacing dropped the jump and played on from the start (Dean's floor check, 3 Dec)."""
+    monkeypatch.setattr(bench, "RESEEK_S", 0.05)
+
+    class Loading(FakeDriver):
+        ignore = 3
+        def seek(self, frame):
+            if Loading.ignore:
+                Loading.ignore -= 1
+                self.playing_since = self.playing_since or time.time()
+                return
+            super().seek(frame)
+    logs = []
+    cfg = bench.BenchConfig(seconds=0.3, runs=3, warmup_runs=0, settle_s=0, seek_timeout_s=5, start_frame=500)
+    bench.run_bench(cfg, tmp_path, Loading(), FakeCapture, log=logs.append, sampler=NoGpu(),
+                    fingerprint=dict, background=NoBg(), preflight=None, surface=dict)
+    assert any("took 4 tries" in l for l in logs)
+
+
+def test_seek_failing_later_does_not_blame_admin(tmp_path, monkeypatch):
+    monkeypatch.setattr(bench, "RESEEK_S", 0.05)
+
+    class Later(FakeDriver):
+        n = 0
+        def seek(self, frame):
+            Later.n += 1
+            if Later.n > 1:  # the first run's jump worked, later ones are dropped
+                self.playing_since = self.playing_since or time.time()
+                return
+            super().seek(frame)
+    cfg = bench.BenchConfig(seconds=0.3, runs=3, warmup_runs=0, settle_s=0, seek_timeout_s=0.5, start_frame=500)
+    with pytest.raises(RuntimeError) as e:
+        bench.run_bench(cfg, tmp_path, Later(), FakeCapture, log=lambda s: None, sampler=NoGpu(),
+                        fingerprint=dict, background=NoBg(), preflight=None, surface=dict)
+    assert "did not move" in str(e.value) and "administrator" not in str(e.value)

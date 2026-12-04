@@ -41,7 +41,7 @@ class BenchConfig:
     settle_s: float = 4.0        # paused at the start frame before each run (texture streaming, camera cut)
     lead_trim_s: float = 0.5     # ignore the first moments after pressing play
     start_frame: int | None = None  # None = wherever the replay is when the bench starts
-    seek_timeout_s: float = 20.0
+    seek_timeout_s: float = 60.0
     per_load: int = 1            # runs in a row per variant before switching (switches that restart the sim are slow)
 
 
@@ -243,6 +243,7 @@ def schedule(variants: list[Variant], runs: int, warmup_runs: int, per_load: int
 
 
 MIN_SECONDS = 10.0
+RESEEK_S = 2.0
 
 
 def _cap_size(cap) -> int | None:
@@ -387,21 +388,35 @@ def run_bench(cfg: BenchConfig, out_root: Path, driver: ReplayDriver, capture_fa
         return True
 
     idle = [0]  # runs in a row in which the frame log didn't grow
+    seeked = [False]  # a jump has really moved the replay in this test, so a later failure isn't about admin rights
 
     def one_run(i: int, v: Variant, warm: bool, label: str) -> None:
+        # Right after iRacing reopens a replay it can ignore a jump (it is still loading, and a fresh replay plays
+        # from its start). So the jump is sent again, paused, every RESEEK_S until the replay is really there.
+        driver.pause()
+        pre = driver.current_frame()
         driver.seek(start_frame)
-        t_seek = clock()
+        t_seek = t_last = clock()
         got = driver.current_frame()
-        first = got
+        first, tries = got, 1
         while got is None or abs(got - start_frame) > 5:
             if clock() - t_seek > cfg.seek_timeout_s:
                 hint = ""
-                if got is not None and first is not None and got > first:
+                if not seeked[0] and got is not None and first is not None and got > first:
                     hint = (" The replay kept playing and ignored the jump. This happens when iRacing runs "
                             "as administrator and this app does not: run this app as administrator too.")
-                raise RuntimeError(f"The replay did not move to frame {start_frame} (it is at {got}).{hint}")
+                raise RuntimeError(f"The replay did not move to frame {start_frame} after {tries} tries "
+                                   f"(it is at {got}).{hint}")
             _sleep(0.2, stop)
+            if clock() - t_last >= RESEEK_S:
+                driver.pause()
+                driver.seek(start_frame)
+                t_last, tries = clock(), tries + 1
             got = driver.current_frame()
+        if tries > 1:
+            log(f"{label}: the jump took {tries} tries (iRacing was still loading the replay).")
+        if pre is not None and abs(pre - start_frame) > 5:
+            seeked[0] = True  # the replay really moved, so jumps work in this session
         driver.set_camera(cam)
         _sleep(cfg.settle_s, stop)
         f0 = driver.current_frame()
