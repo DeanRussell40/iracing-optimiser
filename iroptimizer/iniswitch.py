@@ -42,6 +42,19 @@ def expand(f: IniFile, values: dict[str, str]) -> dict[str, str]:
     return out
 
 
+def _all_values(f: IniFile) -> dict[str, str]:
+    """Every setting in the file as {"Section/Key": value}, except window placement (moving a window is not a
+    graphics change, and iRacing updates it on its own)."""
+    out = {}
+    for sec, key, _i in f._index:
+        if any(w in (sec or "").lower() for w in ("window", "position")):
+            continue
+        v = f.get(key, sec or None)
+        if v is not None:
+            out[f"{sec}/{key}"] = str(v).strip()
+    return out
+
+
 class IniSwitch:
     def __init__(self, state_dir: Path, ini_path: Path, running: Callable[[], bool] = _running_default,
                  backup: Callable[[], object] | None = None):
@@ -85,7 +98,8 @@ class IniSwitch:
             if self.backup:
                 self.backup()
             self.state.parent.mkdir(parents=True, exist_ok=True)
-            self.state.write_text(json.dumps({"ini": str(self.ini), "restore": orig}), encoding="utf-8")
+            self.state.write_text(json.dumps({"ini": str(self.ini), "restore": orig, "all": _all_values(f)}),
+                                  encoding="utf-8")
         else:
             data = json.loads(self.state.read_text(encoding="utf-8"))
             missing = [k for k in values if k not in data["restore"]]
@@ -107,7 +121,15 @@ class IniSwitch:
             return None
         self._guard()
         self.ini = Path(data.get("ini") or self.ini)
-        self._write(data["restore"])
+        back = dict(data["restore"])
+        # iRacing rewrites linked settings itself when it runs on the test values (with anti-aliasing off it saved
+        # MSAASamples=1 on exit), so every setting that differs from before the test is put back, not only the
+        # ones the test changed.
+        now = _all_values(IniFile(self.ini))
+        for key, v in (data.get("all") or {}).items():
+            if key in now and now[key] != v and key not in back:
+                back[key] = v
+        self._write(back)
         self.state.unlink(missing_ok=True)
         return data["restore"]
 

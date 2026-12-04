@@ -274,3 +274,27 @@ def test_cars_drawn_up_is_measured_and_reported_as_a_cost():
     rows = costrank.rank([{"variant": "Cars drawn 20 to 28", "verdict": "worse",
                            "metrics": {"low1_fps": {"a": 98, "b": 90}}}], {})
     assert costrank.lines(rows) == ["Cars drawn 20 to 28: costs 8 FPS on the 1% low."]
+
+
+def test_restore_also_undoes_settings_iracing_changed_itself(tmp_path):
+    """Dean's PC: with anti-aliasing switched off for the lowest-graphics run, iRacing saved MSAASamples=1 when it
+    closed; restoring only the keys the test changed left his MSAA at 1x."""
+    f = ini_dir(tmp_path) / "rendererDX11Monitor.ini"
+    f.write_text("[Graphics]\nAntiAliasMethod=1\nMSAASamples=2\n[Replay Graphics]\nMSAASamples=2\n"
+                 "[Window Position]\nx=0\n", encoding="utf-8")
+    sw = iniswitch.IniSwitch(tmp_path, f, running=lambda: False)
+    sw.set({"AntiAliasMethod": "0"})
+    txt = f.read_text(encoding="utf-8").replace("MSAASamples=2", "MSAASamples=1").replace("x=0", "x=50")
+    f.write_text(txt, encoding="utf-8")  # what iRacing wrote back on exit
+    sw.restore()
+    out = f.read_text(encoding="utf-8")
+    assert "AntiAliasMethod=1" in out and "MSAASamples=1" not in out and out.count("MSAASamples=2") == 2
+    assert "x=50" in out  # window placement is iRacing's own business
+
+
+def test_restore_reads_state_files_from_older_versions(tmp_path):
+    import json
+    f = ini_dir(tmp_path) / "rendererDX11Monitor.ini"
+    (tmp_path / iniswitch.STATE).write_text(json.dumps({"ini": str(f), "restore": {"Graphics/MSAA": "8"}}),
+                                            encoding="utf-8")
+    assert iniswitch.IniSwitch(tmp_path, f, running=lambda: False).restore() == {"Graphics/MSAA": "8"}
