@@ -22,7 +22,8 @@ from . import __version__, abtest, applog, dashboard
 APP = "iRacing Optimiser"
 WEBUI = Path(__file__).parent / "webui"
 _ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
-TESTS = ("repeat", "background", "guided", "powerplan", "restart", "graphics", "floorprobe", "costrank", "pick")
+TESTS = ("repeat", "background", "guided", "powerplan", "restart", "graphics", "floorprobe", "costrank", "pick",
+         "jumpcheck")
 REOPEN_TIMEOUT_S = 900.0
 AFTER_LOAD_S = 10.0  # the sim is still streaming the track when the SDK first shows the replay
 
@@ -505,6 +506,8 @@ class Api:
         problem = self._elevation_problem()
         if problem:
             return {"ok": False, "error": problem, "fix": "relaunch_admin"}
+        if test == "jumpcheck":
+            return self._start_jumpcheck()
         _key, mismatch = self._settings_state()
         if mismatch and not opts.get("ignore_settings"):
             return {"ok": False, "error": mismatch, "fix": "settings_mismatch"}
@@ -576,7 +579,12 @@ class Api:
                         have = cfg0.renderer.flat() if cfg0.renderer else {}
                     except Exception:
                         have = {}
-                    changes = {k: v for k, v in floors.LOWEST.items() if k.lower() in have}
+                    from . import jumpcheck
+                    skip = {k.lower() for k in jumpcheck.avoid(self._out_dir)}
+                    changes = {k: v for k, v in floors.LOWEST.items() if k.lower() in have and k.lower() not in skip}
+                    if skip:
+                        self._log(job, "Left out " + ", ".join(sorted(skip)) + ": the replay controls check found "
+                                       "it makes iRacing ignore the test's replay jumps.")
                     opts = {**opts, "label": "Lowest graphics"}
                     try:
                         floor = float(opts.get("floor") or self._settings().get("min_fps") or floors.DEFAULT_FLOOR)
@@ -838,6 +846,126 @@ class Api:
                 job.state = final
         threading.Thread(target=run, daemon=True).start()
         return {"ok": True, "eta_min": round(job.eta_s / 60, 1), "title": job.title}
+
+    def _start_jumpcheck(self) -> dict:
+        """Replay controls check: finds which lowest-graphics setting makes iRacing ignore pause and jump."""
+        from . import apply as applier, bench, config_reader, floors, iniswitch, jumpcheck
+        sim = self._sim_ctl
+        if sim is None:
+            from . import simctl as sim
+        if self._reopener is not None and not self._reopener.has_recipe():
+            return {"ok": False, "error": "Run any graphics test once first, so the app learns how to reopen the "
+                                          "replay by itself."}
+        driver = self._driver_factory() if self._driver_factory else bench.IRSDKDriver()
+        try:
+            driver.connect()
+            if not driver.in_replay():
+                raise RuntimeError
+            frame = driver.current_frame()
+        except Exception:
+            return {"ok": False, "error": "Open the test replay in iRacing first."}
+        try:
+            rid = driver.replay_id() if hasattr(driver, "replay_id") else None
+            saved = json.loads((self._out_dir / "start_points.json").read_text(encoding="utf-8")).get(str(rid)) or {}
+            frame = int(saved.get("frame") or frame)
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        if frame is None:
+            return {"ok": False, "error": "Could not read the replay position from iRacing."}
+        try:
+            cfgi = config_reader.load(str(self._ini_dir()) if self._ini_dir else None)
+            have = cfgi.renderer.flat() if cfgi.renderer else {}
+        except Exception as e:
+            return {"ok": False, "error": f"iRacing's settings couldn't be read: {e}"}
+        keys = {k: v for k, v in floors.LOWEST.items() if k.lower() in have}
+        if not keys:
+            return {"ok": False, "error": "iRacing's graphics settings file wasn't found."}
+        sw = iniswitch.IniSwitch(self._out_dir, cfgi.renderer.path,
+                                 **({"running": self._sim_running} if self._sim_running else {}),
+                                 backup=lambda: applier.backup(cfgi.directory, "before_test"))
+        job = Job("jumpcheck", "Replay controls check: which setting makes iRacing ignore them", time.time(),
+                  14 * 100.0)
+        job.cleanup = lambda: self._finish_ini(job, driver, sim, sw)
+        self._job = job
+        target = int(frame)
+        applog.get().info("test start: jumpcheck, %d settings, frame %d", len(keys), target)
+
+        def trial(changes: dict) -> dict:
+            if job.stop.is_set():
+                raise bench.Aborted()
+            self._close_sim(job, driver, sim)
+            sw.restore()
+            if changes:
+                sw.set(changes)
+            self._reopen_sim(job, driver, sim)
+            return self._probe_controls(job, driver, target)
+
+        def run():
+            final = "error"
+            try:
+                res = jumpcheck.find(keys, trial, log=lambda s: self._log(job, s))
+                jumpcheck.save(self._out_dir, res)
+                job.result = {"id": "", "lines": [res["text"]] + [
+                    f"{t['label']}: {'ignored' if t['broken'] else 'worked'}" for t in res["trials"]]}
+                final = "done"
+                self._log(job, res["text"])
+                applog.get().info("test done: jumpcheck -> %s | %s", res["verdict"], res["text"])
+            except bench.Aborted:
+                final = "stopped"
+                self._log(job, "Stopped.")
+            except Exception as e:
+                job.result = {"error": str(e)}
+                self._log(job, f"Error: {e}")
+                applog.get().exception("jumpcheck failed")
+            finally:
+                job.prompt = None
+                try:
+                    job.cleanup()
+                except Exception as e:
+                    self._log(job, f"Couldn't put your iRacing settings back: {e}. The app will try again at its "
+                                   "next start.")
+                job.ended = time.time()
+                job.state = final
+        threading.Thread(target=run, daemon=True).start()
+        return {"ok": True, "eta_min": round(job.eta_s / 60, 1), "title": job.title}
+
+    def _probe_controls(self, job: Job, driver, target: int) -> dict:
+        """Does iRacing obey pause and jump right now? Saves a screenshot when it doesn't."""
+        wait = job.stop.wait
+        jump_ok, got, tries = False, None, 0
+        for tries in range(1, 16):  # a replay that has just loaded can ignore the first jumps for a few seconds
+            if job.stop.is_set():
+                break
+            driver.pause()
+            driver.seek(target)
+            wait(2.0)
+            got = driver.current_frame()
+            if got is not None and abs(got - target) <= 5:
+                jump_ok = True
+                break
+        driver.pause()
+        wait(1.5)
+        f1 = driver.current_frame()
+        wait(1.5)
+        f2 = driver.current_frame()
+        pause_ok = f1 is not None and f2 is not None and abs(f2 - f1) <= 2
+        speed = None
+        try:
+            speed = driver.play_speed() if hasattr(driver, "play_speed") else None
+        except Exception:
+            pass
+        r = {"pause_ok": pause_ok, "jump_ok": jump_ok, "tries": tries, "frame": got, "speed": speed}
+        if not (pause_ok and jump_ok):
+            try:
+                from PIL import ImageGrab
+                d = self._out_dir / "jumpcheck"
+                d.mkdir(exist_ok=True)
+                p = d / f"ignored_{time.strftime('%H%M%S')}.png"
+                ImageGrab.grab(all_screens=True).save(p)
+                r["screenshot"] = p.name
+            except Exception:
+                pass
+        return r
 
     def _save_floor(self, fv: dict) -> None:
         """Keeps the latest floor check, for the picker to start from."""
