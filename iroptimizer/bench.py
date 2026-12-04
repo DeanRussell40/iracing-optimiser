@@ -132,6 +132,9 @@ class IRSDKDriver:
     def pause(self) -> None:
         self.ir.replay_set_play_speed(0, False)
 
+    def play_speed(self):
+        return self._get("ReplayPlaySpeed")
+
     def disconnect(self) -> None:
         if self.ir:
             try:
@@ -252,6 +255,28 @@ def _cap_size(cap) -> int | None:
         return f() if callable(f) else None
     except Exception:
         return None
+
+
+def _safe(f):
+    try:
+        return f() if callable(f) else None
+    except Exception:
+        return None
+
+
+def _seek_diag(driver, rid0, bdir: Path) -> str:
+    """What iRacing showed when it ignored the jumps: which replay, whether pausing worked, and a screenshot
+    (seek_failed.png), so the cause can be found from the files instead of guessed."""
+    rid = _safe(getattr(driver, "replay_id", None))
+    speed = _safe(getattr(driver, "play_speed", None))
+    parts = [f"replay {rid} (test started on {rid0})", f"play speed {speed} after pausing"]
+    try:
+        from PIL import ImageGrab
+        ImageGrab.grab(all_screens=True).save(bdir / "seek_failed.png")
+        parts.append("screenshot saved as seek_failed.png")
+    except Exception:
+        pass
+    return ", ".join(parts)
 
 
 def _merge_parts(raw_csv: Path, parts: list[Path]) -> None:
@@ -383,6 +408,7 @@ def run_bench(cfg: BenchConfig, out_root: Path, driver: ReplayDriver, capture_fa
     if cfg.start_frame is None and start_points is not None:
         start_frame, cam = start_point(start_points, driver, start_frame, cam, log)
     log(f"Replay frame {start_frame}, car #{cam.car_number}, camera group {cam.group}.")
+    rid0 = _safe(getattr(driver, "replay_id", None))
 
     fp = fingerprint()
     fp["render_surface"] = surface() if surface else {"available": False}
@@ -451,6 +477,8 @@ def run_bench(cfg: BenchConfig, out_root: Path, driver: ReplayDriver, capture_fa
                 if not seeked[0] and got is not None and first is not None and got > first:
                     hint = (" The replay kept playing and ignored the jump. This happens when iRacing runs "
                             "as administrator and this app does not: run this app as administrator too.")
+                diag = _seek_diag(driver, rid0, bdir)
+                log(f"Replay jump details: {diag}")
                 raise RuntimeError(f"The replay did not move to frame {start_frame} after {tries} tries "
                                    f"(it is at {got}).{hint}")
             _sleep(0.2, stop)

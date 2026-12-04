@@ -320,3 +320,17 @@ def test_seek_failing_later_does_not_blame_admin(tmp_path, monkeypatch):
         bench.run_bench(cfg, tmp_path, Later(), FakeCapture, log=lambda s: None, sampler=NoGpu(),
                         fingerprint=dict, background=NoBg(), preflight=None, surface=dict)
     assert "did not move" in str(e.value) and "administrator" not in str(e.value)
+
+
+def test_seek_failure_logs_details(tmp_path, monkeypatch):
+    class Ignores(FakeDriver):
+        def seek(self, frame): pass
+        def replay_id(self): return "88766485"
+        def play_speed(self): return 1
+    logs = []
+    monkeypatch.setattr(bench, "RESEEK_S", 0.05)
+    cfg = bench.BenchConfig(seconds=0.2, runs=3, warmup_runs=0, settle_s=0.0, lead_trim_s=0.0, start_frame=500,
+                            seek_timeout_s=0.3)
+    with pytest.raises(RuntimeError, match="did not move"):
+        bench.run_bench(cfg, tmp_path, Ignores(), FakeCapture, log=logs.append, sampler=NoGpu(), fingerprint=dict)
+    assert any("Replay jump details: replay 88766485 (test started on 88766485), play speed 1" in x for x in logs)
