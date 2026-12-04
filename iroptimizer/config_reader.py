@@ -120,6 +120,49 @@ def settings_key(snap: dict) -> str | None:
     return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:12]  # nosec B324 (a fingerprint, not security)
 
 
+def _keyed(snap: dict) -> dict:
+    """What settings_key hashes, flattened to {(file, section, key): value}."""
+    out = {}
+    for sec, kv in (snap.get("renderer") or {}).items():
+        if any(w in sec.lower() for w in ("window", "position")):
+            continue
+        for k, v in kv.items():
+            out[("renderer", sec, k)] = str(v).strip()
+    for sk, v in _replay_keys(snap.get("app") or {}).items():
+        sec, _, k = sk.partition("/")
+        out[("app.ini", sec, k)] = str(v).strip()
+    return out
+
+
+NICE_NAMES = {"MSAASamples": "Anti-aliasing (MSAA samples)", "MotionBlurDrivingCams": "Motion blur in driving cameras",
+              "MotionBlurStrength": "Motion blur strength", "MaxCarsToDraw": "Cars drawn",
+              "MaxCarsToDrawInMirrors": "Cars drawn in mirrors", "ShadowMapType": "Shadows",
+              "DynamicShadowMaps": "Dynamic shadows", "ShaderQuality": "Shader quality",
+              "MirrorDetail": "Mirror detail", "FoliageDetail": "Grass and trees", "MaxAniso": "Texture filtering",
+              "RenderScale": "Render scale", "DesiredFPSLimit": "Frame-rate limit", "LimitFrameRate": "Frame-rate limit on",
+              "VSync": "V-Sync", "DepthOfField": "Depth of field", "SSAO": "Ambient occlusion"}
+
+
+def settings_diff(old: dict, new: dict) -> list[dict]:
+    """Every setting that feeds settings_key and differs between two snapshots: what made results go stale."""
+    a, b = _keyed(old or {}), _keyed(new or {})
+    out = []
+    for fk in sorted(set(a) | set(b), key=lambda t: (t[0], t[1].lower(), t[2].lower())):
+        if a.get(fk) != b.get(fk):
+            f, sec, k = fk
+            where = "" if sec.lower() == "graphics options" else f" ({sec or f})"
+            out.append({"key": k, "section": sec, "file": f, "old": a.get(fk), "new": b.get(fk),
+                        "label": NICE_NAMES.get(k, k) + where})
+    return out
+
+
+def diff_text(diffs: list[dict], limit: int = 6) -> str:
+    parts = [f"{d['label']}: {d['old'] if d['old'] is not None else 'not set'} to "
+             f"{d['new'] if d['new'] is not None else 'removed'}" for d in diffs[:limit]]
+    more = len(diffs) - limit
+    return "; ".join(parts) + (f"; and {more} more" if more > 0 else "")
+
+
 VIEW_TOGGLES = ("HideCockpitObstructions", "DriverHands", "SteeringWheel")
 
 

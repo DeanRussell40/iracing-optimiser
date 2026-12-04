@@ -514,3 +514,29 @@ def test_update_launch_falls_back_to_uac_when_admin_is_required(tmp_path):
         raise OSError(2, "missing")
     with pytest.raises(OSError):
         selfupdate._launch(exe, popen=other, elevate=lambda e: True)
+
+
+def test_settings_changed_warning_names_what_changed(tmp_path):
+    import copy
+    from iroptimizer import config_reader
+    snap = {"renderer": {"Graphics Options": {"MSAASamples": "4", "MotionBlurDrivingCams": "1"},
+                         "Replay Graphics": {"MSAASamples": "4"}, "Window Position": {"x": "0"}},
+            "app": {"Replay": {"ReplayTempFile": "a"}, "Misc": {"Other": "1"}}}
+    old = copy.deepcopy(snap)
+    api = make_api(tmp_path, settings_snapshot=lambda: snap)
+    assert api.start("repeat", {"seconds": 0.3, "runs": 3, "warmup": 0})["ok"]
+    d = tmp_path / "bench" / wait_done(api)["result"]["id"]
+    s = json.loads((d / "summary.json").read_text(encoding="utf-8"))
+    s["settings_key"] = config_reader.settings_key(old)
+    (d / "summary.json").write_text(json.dumps(s), encoding="utf-8")
+    m = json.loads((d / "bench.json").read_text(encoding="utf-8"))
+    m.setdefault("fingerprint", {})["config"] = old
+    (d / "bench.json").write_text(json.dumps(m), encoding="utf-8")
+    snap["renderer"]["Graphics Options"].update(MSAASamples="2", MotionBlurDrivingCams="0")
+    snap["renderer"]["Window Position"]["x"] = "50"   # ignored, like settings_key
+    snap["app"]["Misc"]["Other"] = "2"                # not replay-related, ignored
+    f = next(f for f in api.view()["findings"] if f["title"] == "Your graphics settings changed since the last test")
+    assert "Anti-aliasing (MSAA samples): 4 to 2" in f["detail"]
+    assert "Motion blur in driving cameras: 1 to 0" in f["detail"]
+    assert "Window" not in f["detail"] and "Other:" not in f["detail"], f["detail"]
+    assert [x["key"] for x in config_reader.settings_diff(old, snap)] == ["MotionBlurDrivingCams", "MSAASamples"]
