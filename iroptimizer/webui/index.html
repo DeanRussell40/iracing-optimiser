@@ -8,6 +8,7 @@
 <nav class="rail" aria-label="Screens">
  <div class="brand">iRacing <span>Optimiser</span><small id="version-top"></small></div>
  <button class="nav" data-screen="tune" aria-current="true">Tune</button>
+ <button class="nav" data-screen="race" aria-current="false">Race</button>
  <button class="nav" data-screen="testsview" aria-current="false">Tests</button>
  <button class="nav" data-screen="audit" aria-current="false">Audit</button>
  <button class="nav" data-screen="results" aria-current="false">Results</button>
@@ -44,6 +45,32 @@
  </div>
  <h2>Found on your PC</h2>
  <ul class="find" id="finds"></ul>
+</section>
+
+<section id="race" hidden>
+ <h1>Race monitor</h1>
+ <p class="sub">Records your real sessions while you drive, then says what holds your frame rate back and what to change. Nothing changes until you apply it.</p>
+ <div class="card">
+  <div class="head"><h2 id="rc-state">Not recording</h2>
+   <div class="row"><label class="toggle"><input type="checkbox" id="rc-auto"> Record by itself when iRacing opens</label>
+    <button class="btn small" id="rc-start">Record now</button><button class="ghost" id="rc-stop" hidden>Stop</button></div></div>
+  <p class="why" id="rc-why">Sessions under 3 minutes on track are not kept.</p>
+  <div class="read" id="rc-live" hidden></div>
+  <ul class="log" id="rc-log" aria-live="polite" hidden></ul>
+ </div>
+ <div class="card" id="rc-last" hidden>
+  <div class="head"><h2 id="rc-title">Last session</h2><button class="ghost" id="rc-report">Open full report</button></div>
+  <div class="read" id="rc-nums"></div>
+  <p class="why" id="rc-limit"></p>
+  <h3>Recommendations</h3>
+  <p class="note">P1 apply now, P2 recommended, P3 optional. Close iRacing before applying: your settings are backed up first.</p>
+  <ul class="find recs" id="rc-recs"></ul>
+  <p class="note" id="rc-held" hidden></p>
+  <div class="row"><button class="btn small" id="rc-apply">Apply ticked</button></div>
+  <h3>Profiles</h3>
+  <p class="note">Complete sets of changes built from this session, against the settings on disk now.</p>
+  <div class="profiles" id="rc-profiles"></div>
+ </div>
 </section>
 
 <section id="testsview" hidden>
