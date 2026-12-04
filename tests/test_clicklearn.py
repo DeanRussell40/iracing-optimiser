@@ -205,3 +205,50 @@ def test_restart_check_saves_pass_or_fail(tmp_path):
     assert wait_done(api)["state"] == "done"
     rc = json.loads((tmp_path / "restart_check.json").read_text())
     assert rc["text"].startswith(("Passed", "Failed")) and api.view()["picker"]["steps"][0]["status"] in ("passed", "failed")
+
+
+def test_reopen_that_opens_another_replay_is_retried(tmp_path):
+    """Floor check on Dean's PC: the second automatic reopen seemed to open another replay, so every jump to the
+    test's start was ignored. The app now checks which replay opened and reopens until it is the right one."""
+    from test_ui import FakeDriver
+    opened = ["88766485"]
+    plan = iter(["88766485", "12345", "88766485", "88766485", "88766485"])  # 2nd reopen lands on another replay
+
+    class Sim(FakeSim):
+        def wait_for_replay(self, driver, stop_wait, timeout_s=0):
+            opened[0] = next(plan)
+            super().wait_for_replay(driver, stop_wait, timeout_s)
+
+    class Drv(FakeDriver):
+        def replay_id(self): return opened[0]
+
+    sim = Sim(ini_dir(tmp_path) / "rendererDX11Monitor.ini")
+    ro = FakeReopener(True)
+    api = make_api(tmp_path, sim_ctl=sim, sim_running=lambda: sim.running, reopener=ro)
+    api._driver_factory = Drv
+    assert api.start("restart", {"seconds": 0.2, "runs": 3, "warmup": 0})["ok"]
+    j = wait_done(api)
+    assert j["state"] == "done", j["logs"][-4:]
+    assert any("opened a different replay (12345) instead of the test's (88766485)" in l["text"] for l in j["logs"])
+
+
+def test_test_stops_when_the_wrong_replay_keeps_opening(tmp_path):
+    from test_ui import FakeDriver
+    n = [0]
+
+    class Sim(FakeSim):
+        def wait_for_replay(self, driver, stop_wait, timeout_s=0):
+            n[0] += 1
+            super().wait_for_replay(driver, stop_wait, timeout_s)
+
+    class Drv(FakeDriver):
+        def replay_id(self): return "88766485" if n[0] == 0 else "12345"
+
+    sim = Sim(ini_dir(tmp_path) / "rendererDX11Monitor.ini")
+    api = make_api(tmp_path, sim_ctl=sim, sim_running=lambda: sim.running, reopener=FakeReopener(True))
+    api._driver_factory = Drv
+    assert api.start("restart", {"seconds": 0.2, "runs": 3, "warmup": 0})["ok"]
+    j = wait_done(api)
+    assert j["state"] == "error" and n[0] == 3
+    assert "kept opening a different replay" in j["logs"][-1]["text"] or \
+        any("kept opening a different replay" in l["text"] for l in j["logs"])

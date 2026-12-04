@@ -59,6 +59,7 @@ class Job:
     floor: float = 120.0
     rank_names: dict = field(default_factory=dict)
     pick: dict = field(default_factory=dict)
+    replay_id: str | None = None    # the replay the test started on, to catch a reopen that opens another one
 
 
 class Api:
@@ -848,6 +849,8 @@ class Api:
             pass
 
     def _close_sim(self, job: Job, driver, sim) -> None:
+        if job.replay_id is None:
+            job.replay_id = _rid(driver)
         try:
             driver.disconnect()
         except Exception:
@@ -855,11 +858,26 @@ class Api:
         sim.close_sim(log=lambda s: self._log(job, s))
 
     def _reopen_sim(self, job: Job, driver, sim) -> None:
+        """Reopens the replay and checks it is the same one the test started on. A learned click lands on a spot
+        in iRacing's replay list, so it can open another replay; then iRacing ignores every jump to the test's
+        start (it is past the end of the other replay). Tries again, and asks the user on the last try."""
+        for attempt in range(3):
+            self._reopen_once(job, driver, sim, ask=attempt == 2)
+            got = _rid(driver)
+            if job.replay_id is None or got is None or got == job.replay_id:
+                return
+            self._log(job, f"iRacing opened a different replay ({got}) instead of the test's ({job.replay_id}).")
+            if attempt < 2:
+                self._close_sim(job, driver, sim)
+        raise RuntimeError("iRacing kept opening a different replay, so the test stopped. Your settings were put "
+                           "back.")
+
+    def _reopen_once(self, job: Job, driver, sim, ask: bool = False) -> None:
         """Reopens the replay: by itself with the learned clicks when it can, otherwise asks the user (and learns
         their clicks for next time). Continues by itself once the replay has loaded."""
         ro = self._reopener
         auto = False
-        if ro is not None and ro.has_recipe():
+        if ro is not None and ro.has_recipe() and not ask:
             self._log(job, "Reopening the replay in iRacing by itself…")
             try:
                 auto, why = ro.replay(job.stop.wait, log=lambda s: self._log(job, s))
@@ -1111,6 +1129,14 @@ def remove_empty_runs(bench_root: Path) -> int:
         except OSError:
             continue
     return n
+
+
+def _rid(driver) -> str | None:
+    f = getattr(driver, "replay_id", None)
+    try:
+        return f() if callable(f) else None
+    except Exception:
+        return None
 
 
 def _stamp_when(name: str) -> str:
