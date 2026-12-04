@@ -22,7 +22,7 @@ def fake_reg(root, path, name):
 def sample():
     return audit.run(snapshot=lambda: SNAP,
                      windows=lambda: audit.windows_items(run=fake_run, reg=fake_reg, timer=lambda: 1.0),
-                     nvidia=lambda: audit.nvidia_items(read=lambda: NV))
+                     nvidia=lambda: audit.nvidia_items(read=lambda: NV), extra=lambda: [])
 
 
 def by_name(items):
@@ -84,7 +84,7 @@ def test_run_counts_and_survives_a_failing_part():
     assert r["counts"]["test"] >= 5
     def boom():
         raise RuntimeError("x")
-    r = audit.run(snapshot=lambda: SNAP, windows=boom, nvidia=lambda: [])
+    r = audit.run(snapshot=lambda: SNAP, windows=boom, nvidia=lambda: [], extra=lambda: [])
     assert r["items"][0]["name"] == "Audit error"
 
 
