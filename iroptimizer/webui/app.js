@@ -40,12 +40,75 @@ function dialog({title, html, ok = "OK", cancel = "Cancel", prompt = false}) {
 }
 function show(name) {
   screen = name;
-  for (const s of ["tune", "testsview", "audit", "results", "backups"]) {
+  for (const s of ["tune", "race", "testsview", "audit", "results", "backups"]) {
     $(s).hidden = s !== name;
     document.querySelector(`.nav[data-screen=${s}]`).setAttribute("aria-current", s === name);
   }
   if (name === "results") drawChart();
   if (name === "audit" && !loadAudit.done) loadAudit();
+  if (name === "race") racePoll();
+}
+// ------------------------------------------------------------------ race monitor
+const RC_STATE = {idle: "Not recording", waiting: "Waiting for you to go on track…", recording: "Recording", analysing: "Analysing the session…"};
+const num = (x, d = 0) => x == null || isNaN(x) ? "–" : (+x).toFixed(d);
+let raceTimer = null, raceKey = "";
+function renderRace(r) {
+  if (!r) return;
+  const busy = r.state !== "idle";
+  $("rc-state").textContent = RC_STATE[r.state] || r.state;
+  $("rc-auto").checked = !!r.auto;
+  $("rc-start").hidden = busy; $("rc-stop").hidden = !busy;
+  const L = r.live || {};
+  $("rc-live").hidden = r.state !== "recording";
+  $("rc-live").innerHTML = [["FPS", num(L.fps)], ["GPU load", L.gpu == null ? "–" : L.gpu + "%"],
+    ["Cars near", L.cars_near ?? "–"], ["Time", `${Math.floor((L.elapsed_s || 0) / 60)}:${String((L.elapsed_s || 0) % 60).padStart(2, "0")}`]]
+    .map(([a, b]) => `<div><small>${esc(a)}</small><b>${esc(b)}</b></div>`).join("");
+  $("rc-log").hidden = !r.logs.length;
+  $("rc-log").innerHTML = r.logs.map(l => `<li><span>${esc(l.t)}</span>${esc(l.text)}</li>`).join("");
+  const a = r.last;
+  $("rc-last").hidden = !a;
+  if (!a) return;
+  const key = (a.t || "") + (a.csv || "");
+  if (key === raceKey) return;  // keep the ticks the user set
+  raceKey = key;
+  $("rc-title").textContent = `Last session: ${a.track || "track unknown"}${a.car ? ", " + a.car : ""} (${a.session || "session"}, ${num(a.minutes, 1)} min)`;
+  $("rc-nums").innerHTML = [["Average", num(a.avg)], ["5% low", num(a.low5)], ["1% low", num(a.low1)],
+    ["Smooth", a.smooth ? "Yes" : "No"]]
+    .map(([x, y]) => `<div><small>${esc(x)}</small><b>${esc(y)}</b></div>`).join("");
+  const LIM = {gpu: "The graphics card was fully used for {p}% of the session. On a fast card at 7680x1440 that's expected, not a fault.",
+               cpu: "The processor set the pace for {p}% of the session, so graphics changes move the worst frames little.",
+               cap: "Your frame cap held the rate for {p}% of the session."};
+  $("rc-limit").textContent = (a.smooth ? `Smooth: the 1% low (${num(a.low1)}) is above the ${num(a.smooth_bar)} FPS bar. ` : `Not smooth: the 1% low (${num(a.low1)}) is under the ${num(a.smooth_bar)} FPS bar. `) +
+    (a.limit && LIM[a.limit] ? LIM[a.limit].replace("{p}", num(a.limit_pct)) : "");
+  $("rc-recs").innerHTML = a.recs.length ? a.recs.map(c =>
+    `<li><span class="pri p${esc(c.priority)}">P${esc(c.priority)}</span><div><strong>${esc(c.title)}</strong>` +
+    (c.applicable ? ` <span class="chg">${esc(c.current)} → ${esc(c.proposed)}</span>` : "") +
+    `<p>${esc(c.reason)}</p></div>` +
+    (c.applicable ? `<label class="toggle"><input type="checkbox" data-rec="${esc(c.id)}"${c.priority === 1 ? " checked" : ""}> Apply</label>` : "<span></span>") + "</li>").join("")
+    : `<li><span></span><div>Nothing to change: this session gave no reason to.</div><span></span></li>`;
+  $("rc-apply").hidden = !a.recs.some(c => c.applicable);
+  $("rc-held").hidden = !a.held;
+  $("rc-held").textContent = a.held ? `This session was smooth (1% low ${num(a.low1)}, bar ${num(a.smooth_bar)}), so ${a.held} change${a.held > 1 ? "s" : ""} that would lower picture quality ${a.held > 1 ? "are" : "is"} not suggested.` : "";
+  const P = Object.entries(a.profiles || {});
+  P.sort(([x], [y]) => (y === a.pick) - (x === a.pick));
+  const lowerNote = n => a.smooth && n !== a.pick ? '<p class="note">Lowers picture quality. Not needed: this session was smooth.</p>' : "";
+  $("rc-profiles").innerHTML = P.length ? P.map(([n, ch]) => `<div class="card${n === a.pick ? " pick" : ""}"><h3>${esc(n)}${n === a.pick ? ' <span class="tag good">Recommended for this PC</span>' : ""}</h3>${lowerNote(n)}<ul>` +
+    (ch.length ? ch.map(c => `<li>${esc(c.key)}: ${esc(c.current)} → ${esc(c.proposed)}</li>`).join("") : "<li>Same as your settings now</li>") +
+    `</ul>${ch.length ? `<button class="ghost" data-profile="${esc(n)}">Apply ${esc(n)}</button>` : ""}</div>`).join("") : `<p class="note">No profiles for this session.</p>`;
+}
+async function racePoll() {
+  clearTimeout(raceTimer);
+  const r = await call("race");
+  if (!r || r.failed) return;
+  renderRace(r);
+  if (screen === "race") raceTimer = setTimeout(racePoll, r.state === "idle" ? 10000 : 1500);
+}
+async function raceApply(what, label) {
+  if (!await dialog({title: `Apply ${label}?`, html: "<p>Close iRacing first: it rewrites its settings files when it exits. Your current settings are backed up, and Backups puts them back in one click.</p>", ok: "Apply"})) return;
+  const r = await call("race_apply", what);
+  if (!r.ok) { toast(r.error || "Couldn't apply."); return; }
+  toast("Applied. Drive a session and the monitor will check the result.", true);
+  refresh();
 }
 const AU = {data: null, area: "", show: "", closed: new Set()};
 async function loadAudit() {
@@ -115,6 +178,7 @@ function render(v) {
     : `<tr><td colspan="6" class="empty">No tests yet.</td></tr>`;
   if (screen === "results") drawChart();
   renderBackups(v.backups);
+  renderRace(v.race);
   if (v.job) showJob(v.job, true);
 }
 const STATUS = {not_run: ["info", "Not run yet"], running: ["warn", "Running"], passed: ["good", "Passed"],
@@ -384,6 +448,16 @@ function wire() {
     AU.closed.has(f.dataset.fold) ? AU.closed.delete(f.dataset.fold) : AU.closed.add(f.dataset.fold);
     renderAudit();
   });
+  $("rc-start").addEventListener("click", async () => { const r = await call("race_start"); if (!r.ok) toast(r.error || "Couldn't start."); racePoll(); });
+  $("rc-stop").addEventListener("click", async () => { await call("race_stop"); racePoll(); });
+  $("rc-auto").addEventListener("change", e => call("race_auto", e.target.checked));
+  $("rc-report").addEventListener("click", async () => { const r = await call("race_report"); if (!r.ok) toast(r.error || "Couldn't open the report."); });
+  $("rc-apply").addEventListener("click", () => {
+    const ids = [...document.querySelectorAll("[data-rec]:checked")].map(x => +x.dataset.rec);
+    if (!ids.length) { toast("Tick at least one change first."); return; }
+    raceApply({recs: ids}, `${ids.length} change${ids.length > 1 ? "s" : ""}`);
+  });
+  $("rc-profiles").addEventListener("click", e => { const b = e.target.closest("[data-profile]"); if (b) raceApply({profile: b.dataset.profile}, `the ${b.dataset.profile} profile`); });
   $("bk-now").addEventListener("click", async () => {
     const r = await call("backup_now");
     r.ok ? (toast("Backup saved.", true), refresh()) : toast(r.error || "Backup failed.");

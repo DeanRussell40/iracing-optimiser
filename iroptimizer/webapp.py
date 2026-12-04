@@ -64,7 +64,7 @@ class Job:
 class Api:
     """Everything the page can ask for. Every method returns plain JSON-able data and never raises."""
 
-    def __init__(self, out_dir: Path | None = None, *, run_bench: Callable | None = None,
+    def __init__(self, out_dir: Path | None = None, *, race_monitor=None, run_bench: Callable | None = None,
                  driver_factory: Callable | None = None, capture_factory: Callable | None = None,
                  presentmon_exe: Callable[[], Path | None] | None = None, elevation: Callable[[], str | None] | None = None,
                  sampler_factory: Callable | None = None, pauser_factory: Callable | None = None,
@@ -122,6 +122,86 @@ class Api:
             from . import clicklearn
             reopener = clicklearn.default(self._out_dir)
         self._reopener = reopener
+        from . import racemon
+        self._race = race_monitor or racemon.RaceMonitor(
+            self._out_dir, busy=lambda: bool(self._job and self._job.state == "running"),
+            meta=self._race_meta, presentmon_exe=self._race_pm,
+            min_fps=lambda: self._settings().get("min_fps", 120))
+        if race_monitor is None and sys.platform == "win32" and self._settings().get("auto_record", True):
+            self._race.set_auto(True)
+
+    # ------------------------------------------------------------------ race monitor (the original app's core)
+    def _race_meta(self) -> dict:
+        from . import config_reader, hardware
+        meta = {}
+        try:
+            meta["hardware"] = hardware.get_hardware()
+        except Exception:
+            pass
+        try:
+            meta["config"] = config_reader.snapshot(config_reader.load(str(self._ini_dir()) if self._ini_dir else None))
+        except Exception:
+            pass
+        return meta
+
+    def _race_pm(self):
+        try:
+            from . import presentmon
+            exe = presentmon.find_exe([self._out_dir / "tools"])
+            return exe if exe and presentmon.can_capture() else None
+        except Exception:
+            return None
+
+    def race(self) -> dict:
+        return self._race.view()
+
+    def race_start(self) -> dict:
+        return self._race.start()
+
+    def race_stop(self) -> dict:
+        return self._race.stop()
+
+    def race_report(self) -> dict:
+        rep = (self._race.last or {}).get("report")
+        if not rep or not Path(rep).is_file():
+            return {"ok": False, "error": "That report no longer exists."}
+        self._opener(Path(rep))
+        return {"ok": True}
+
+    def race_auto(self, on) -> dict:
+        from . import i18n
+        self._race.set_auto(bool(on))
+        try:
+            i18n.save_setting("auto_record", bool(on))
+        except Exception:
+            pass
+        return {"ok": True, "auto": self._race.auto}
+
+    def race_apply(self, what) -> dict:
+        """what: {"recs": [ids]} or {"profile": name}. Writes to iRacing's files (iRacing closed), with a backup."""
+        from . import apply as applier, config_reader
+        last = self._race.last or {}
+        what = what or {}
+        if what.get("profile"):
+            ch = (last.get("profiles") or {}).get(str(what["profile"])) or []
+            label = f"profile_{what['profile']}"
+        else:
+            ids = {int(i) for i in what.get("recs") or []}
+            ch = [r for r in last.get("recs") or [] if r["id"] in ids and r.get("applicable")]
+            label = "recommendations"
+        changes = [{"file": c.get("file") or "renderer", "section": c.get("section"), "key": c["key"],
+                    "proposed": c["proposed"]} for c in ch if c.get("key")]
+        if not changes:
+            return {"ok": False, "error": "Nothing chosen to apply."}
+        try:
+            cfg = config_reader.load(str(self._ini_dir()) if self._ini_dir else None)
+            applier.ensure_original(cfg.directory)
+            log = applier.apply_changes(changes, cfg.directory, cfg.renderer_name, label=label,
+                                        state_base=self._out_dir)
+            self._record_settings(reason="you applied " + ("a profile" if what.get("profile") else "recommendations"))
+            return {"ok": True, "log": log}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
 
     # ------------------------------------------------------------------ dependencies (real ones load lazily)
     def _elevation_problem(self) -> str | None:
@@ -275,6 +355,7 @@ class Api:
             v["backups"] = self.backups()
             v["focus_labels"] = list(abtest.FOCUS_LABELS)
             v["picker"] = self._picker_state()
+            v["race"] = self._race.view()
             v["job"] = self._job_state(0)
             v["update"] = self.update_status()
             v["notice"] = (f"Resumed {self._resumed} app(s) that a previous test left paused."
@@ -502,6 +583,9 @@ class Api:
             return {"ok": False, "error": "Unknown test."}
         if self._job and self._job.state == "running":
             return {"ok": False, "error": "A test is already running."}
+        if self._race.running():  # a replay test isn't a race: stop recording so both don't measure at once
+            self._race.stop()
+            self._race.join(20)
         problem = self._elevation_problem()
         if problem:
             return {"ok": False, "error": problem, "fix": "relaunch_admin"}

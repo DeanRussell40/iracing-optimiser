@@ -346,7 +346,11 @@ HEAVY = ["MaxCarsToDraw", "DynamicShadowMaps", "ShadowMapType", "ShadowDetail", 
          "SSRRainOnly", "DepthOfField", "MotionBlurStrength", "HeatHaze", "Particles", "ObjectDetail", "CarDetail",
          "GrandstandDetail", "CrowdDetail", "PitObjectDetail", "FoliageDetail", "NumDynamicCubemaps",
          "TwoPassTrees", "SkyRefreshRate", "LODPct", "LODMinFPSTarget", "MSAA", "AAMode", "SSAA", "ShaderQuality",
-         "TextureQuality", "AnisotropicFiltering"]
+         "TextureQuality", "AnisotropicFiltering",
+         # the ones Dean's quality order starts with; they were missing, so the change log never saw MSAA change
+         "AntiAliasMethod", "MSAASamples", "MotionBlurDrivingCams", "StaticShadowRes", "DynamicShadowRes",
+         "ResolutionScaling", "MaxAniso", "ParticleDetail", "WeekendDetail", "HeadlightLevel", "Sharpening",
+         "DesiredFPSLimit", "LimitFrameRate", "VerticalSync", "NvReflexMode"]
 
 
 def iracing_items(snap: dict | None, low1: float | None = None) -> list[dict]:
@@ -385,7 +389,7 @@ def iracing_items(snap: dict | None, low1: float | None = None) -> list[dict]:
         val = f"{v.strip()} race, {rv.strip()} replay" if differs else v.strip()
         out.append(_item(A, k, val, "warn" if differs else "test",
                          "Replay uses a different value, so tests won't match races." if differs else
-                         "A heavy option on triple screens. The graphics ladder tests it.",
+                         "Read from iRacing's settings file. A change here shows on the Results timeline.",
                          {"a": f"{k} {v.strip()}", "b": f"{k} lower"}))
     return out
 

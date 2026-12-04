@@ -148,3 +148,12 @@ tr.event td{color:var(--mute);font-size:13px}tr.event .tag{margin-right:6px}
 .other{display:flex;flex-direction:column;gap:8px}.other h3{margin:0;font-size:17px}.other .ghost{align-self:flex-start;margin-top:auto}
 .lenbox{color:var(--mute);font-size:14px}.lenbox .len{margin-top:10px;max-width:520px}
 @media(max-width:760px){.stepcard{grid-template-columns:40px minmax(0,1fr)}.stepcard .go{grid-column:2}}
+.toggle{display:flex;gap:8px;align-items:center;font-size:14px;color:var(--mute)}
+.recs li{grid-template-columns:auto minmax(0,1fr) auto}
+.recs .pri{font:700 12px/1 var(--display);padding:4px 7px;border-radius:6px;border:1px solid var(--line)}
+.recs .pri.p1{color:var(--bad)}.recs .pri.p2{color:var(--warn)}.recs .pri.p3{color:var(--mute)}
+.recs .chg{font-variant-numeric:tabular-nums;color:var(--ink);white-space:nowrap}
+.profiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+.profiles .card ul{margin:8px 0 12px;padding-left:18px;font-size:13px;color:var(--mute)}
+#race h3{margin:22px 0 4px}
+.profiles .card.pick{border-color:var(--good)}
