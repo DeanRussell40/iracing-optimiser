@@ -123,6 +123,37 @@ def _tearing(b: dict) -> bool:
     return "tearing" in (b["present_mode"].get("sync_note") or "").lower()
 
 
+def _gsync_tested(history: list[dict]) -> bool:
+    return any("g-sync" in n.lower() or "gsync" in n.lower() for b in history for n in b["variants"])
+
+
+def gsync_case(b: dict, m: dict) -> dict | None:
+    """Whether this PC's own numbers say G-Sync is worth a test, and the trade-off in plain words.
+
+    G-Sync only changes anything while frames come slower than the refresh rate and the frame rate moves around;
+    a steady frame rate at or above refresh gains nothing from it. Off is a valid choice (lowest latency), so this
+    is an option to test, never a fault.
+    """
+    if not _tearing(b):
+        return None
+    refresh = max((b.get("surface") or {}).get("refresh") or [0]) or None
+    avg, low1 = m.get("avg_fps"), m.get("low1_fps")
+    if not avg or not low1:
+        return None
+    under = refresh is None or avg < refresh - 3
+    swing = avg / low1 if low1 else 1
+    if not (under and swing >= 1.1):
+        return {"worth": False}
+    hz = f"{refresh:.0f} Hz " if refresh else ""
+    return {"worth": True, "text": (
+        f"Your frame rate moves between about {low1:.0f} and {avg:.0f} FPS, under your {hz}screens' refresh. "
+        "With V-Sync and G-Sync off (your setup), each frame is shown the moment it's ready: lowest latency, but "
+        "with tearing, and the speed changes show as uneven motion. That's the case G-Sync is built for: it shows "
+        "every frame whole and evens out motion when the frame rate moves, adding little or no latency while you "
+        "stay under the refresh rate. Catch: on three separate screens in one window it often can't engage, so "
+        "only a test can say if it helps here. If it shows no gain, keep it off.")}
+
+
 TEARING_NOTE = ("Frames go to the screens as soon as they're ready, for the lowest latency. That's a valid choice "
                 "and nothing to fix. The trade is occasional tearing lines; if you never notice them, leave it.")
 
@@ -165,7 +196,8 @@ def hardware_verdict(b: dict, m: dict) -> dict | None:
             card = "That's the card working flat out."
         text = (f"In this scene the graphics card sets the frame rate ({why}). {res + '. ' if res else ''}"
                 f"At that resolution any card is the limit at {_fmt(avg)} fps; {card} No hardware change is "
-                "needed. More frames here come from graphics settings, which the graphics tests measure.")
+                "needed. More frames here come from graphics settings, which the graphics tests measure, and a frame "
+                "cap just under what it holds keeps pacing even.")
         return {"level": "good" if t and t[2] in ("top", "high") else "info",
                 "title": "Graphics card working flat out (normal at this resolution)", "text": text}
     if lim == "CPU":
@@ -191,9 +223,15 @@ def next_step(history: list[dict]) -> dict:
     if rep == "capped":
         return {"test": "repeat", "label": "Measure again uncapped",
                 "why": "Turn off every frame rate cap first, then measure again."}
+    gs = gsync_case(last, current_state(last)[1])
     if last["suspects"] and not _find_ab(history, BG_PAUSED):
         return {"test": "background", "label": "Test background apps",
                 "why": "Busy apps were seen during the last test. Find out if they cost you smoothness."}
+    if gs and gs.get("worth") and not _gsync_tested(history):
+        return {"test": "guided", "label": "Test G-Sync on vs off (optional)", "a": "G-Sync off", "b": "G-Sync on",
+                "why": "Your frame rate moves around under the refresh rate, which is where G-Sync can smooth motion "
+                       "and remove tearing. It's off by your choice, so this only checks whether it's worth it. "
+                       "The app tells you when to switch."}
     return {"test": "repeat", "label": "Measure again",
             "why": "Check where your PC stands now. Compare it with the earlier runs on Results."}
 
@@ -243,7 +281,11 @@ def findings(history: list[dict], elevation_problem: str | None = None) -> list[
                 level = {"better": "good", "worse": "warn", "mixed": "warn"}.get(c["verdict"], "info")
                 add(level, f"{c['variant']} vs {c['baseline']}", c["verdict_text"])
 
-    if _tearing(last):
+    gs = gsync_case(last, current_state(last)[1])
+    if gs and gs.get("worth") and not _gsync_tested(history):
+        add("info", "Worth one test: G-Sync on vs off", gs["text"],
+            {"id": "test:guided:G-Sync off:G-Sync on", "label": "Test G-Sync"})
+    elif _tearing(last):
         add("info", "V-Sync is off, tearing allowed (your choice)", TEARING_NOTE)
 
     sa = last.get("stutter_attribution") or {}
@@ -290,6 +332,10 @@ def summary(history: list[dict]) -> tuple[str, list[str]]:
         paras.append(bg[1]["verdict_text"])
     elif last["suspects"]:
         paras.append("Busy background apps were seen (" + ", ".join(last["suspects"][:4]) + "). Not tested yet.")
+    gs = gsync_case(last, m)
+    if gs and gs.get("worth") and not _gsync_tested(history):
+        paras.append("G-Sync is off by your choice. Your frame rate moves around under the refresh rate, which is "
+                     "where G-Sync can help, so one test is worth it; see the findings.")
     if last["repeatability"].get("verdict") == "capped":
         paras.append("The last baseline was capped, so it shows the cap rather than what the PC can do.")
     paras.append("No graphics settings have been changed by the app, so there are no compromises to report yet.")

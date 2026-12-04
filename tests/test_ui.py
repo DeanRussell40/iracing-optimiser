@@ -76,17 +76,27 @@ def test_view_after_background_ab(tmp_path):
     titles = [f["title"] for f in v["findings"]]
     assert "Background apps were costing you smoothness" in titles
     assert "Graphics card working flat out (normal at this resolution)" in titles
-    # tearing is noted as a choice, never as a problem, and G-Sync is never pushed
-    tear = next(f for f in v["findings"] if f["title"].startswith("V-Sync is off"))
-    assert tear["level"] == "info" and tear["action"] is None
-    assert v["next"]["test"] != "guided"
-    assert not any("G-Sync" in (f["title"] + f["detail"]) for f in v["findings"])
-    assert not any("G-Sync" in p for p in v["summary"])
+    # frame rate swings (71 to 86) under refresh with tearing: G-Sync is offered as a test, with the trade-off,
+    # never as a fault
+    gs = next(f for f in v["findings"] if f["title"] == "Worth one test: G-Sync on vs off")
+    assert gs["level"] == "info" and gs["action"]["label"] == "Test G-Sync"
+    assert "your setup" in gs["detail"] and "keep it off" in gs["detail"]
+    assert v["next"]["test"] == "guided" and v["next"]["b"] == "G-Sync on" and "optional" in v["next"]["label"]
     assert [p["value"] for p in v["chart"]] == [33, 33, 71]
     assert v["tests"][0]["verdict"] == "Better" and v["tests"][-1]["test"] == "Repeatability check"
     assert "7680 × 1440" in v["summary"][0]
     assert "no compromises" in v["summary"][-1]
     assert "repeatable to 1.4%" in v["subtitle"]
+
+
+def test_steady_frame_rate_does_not_push_g_sync(tmp_path):
+    write_bundle(tmp_path, "b1", "2026-11-26T15:50:00", [{"name": "Current settings"}],
+                 [_run("Current settings", 118, 8.6, 0, fps=122) for _ in range(3)],
+                 sync_note="V-Sync is off and tearing is allowed.")
+    v = dashboard.view(tmp_path / "bench")
+    titles = [f["title"] for f in v["findings"]]
+    assert "V-Sync is off, tearing allowed (your choice)" in titles
+    assert "Worth one test: G-Sync on vs off" not in titles and v["next"]["test"] != "guided"
 
 
 def test_top_card_gpu_limit_is_not_called_a_weakness():
