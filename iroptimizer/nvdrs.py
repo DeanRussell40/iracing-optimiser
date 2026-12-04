@@ -13,6 +13,7 @@ from __future__ import annotations
 import ctypes
 import json
 import sys
+import time
 from pathlib import Path
 
 # Setting ids (NvApiDriverSettings.h)
@@ -36,13 +37,17 @@ NAMES = {VRR_MODE: "G-SYNC mode (global)", VRR_APP_OVERRIDE: "G-SYNC for iRacing
 _IDS = {"Initialize": 0x0150E828, "CreateSession": 0x0694D52E, "LoadSettings": 0x375DBD6B,
         "GetBaseProfile": 0xDA8466A0, "FindApplicationByName": 0xEEE566B2, "FindProfileByName": 0x7E4A9A0B,
         "GetSetting": 0x73BF8338, "SetSetting": 0x577DD202, "DeleteProfileSetting": 0xE4A26362,
-        "SaveSettings": 0xFCBC7E14, "DestroySession": 0xDAD9CFF8}
+        "SaveSettings": 0xFCBC7E14, "DestroySession": 0xDAD9CFF8, "SaveSettingsToFile": 0x2BE25DF8}
 NOT_SET = -160  # NVAPI_SETTING_NOT_FOUND
 JOURNAL = "nvdrs_restore.json"
 
 
 class DrsError(RuntimeError):
     pass
+
+
+def _u32(v):
+    return None if v is None else int(v) & 0xFFFFFFFF
 
 
 class NvApiBackend:
@@ -147,6 +152,12 @@ class NvApiBackend:
         if rc != 0:
             raise DrsError(f"The NVIDIA driver didn't save the settings (NVAPI {rc}).")
 
+    def export(self, path):
+        """The whole driver settings store, in NVIDIA's own file format (what Profile Inspector exports)."""
+        rc = self._fn("SaveSettingsToFile", ctypes.c_void_p, ctypes.c_void_p)(self.sess, self._wstr(str(path)))
+        if rc != 0:
+            raise DrsError(f"Couldn't back up the NVIDIA settings (NVAPI {rc}).")
+
     def close(self):
         try:
             self._fn("DestroySession", ctypes.c_void_p)(self.sess)
@@ -197,9 +208,14 @@ class DrsSwitch:
             b.close()
 
     def set(self, values: dict[tuple[str, int], int]) -> None:
+        """Writes the values, then reads them back from a fresh session. Any failure or mismatch puts the touched
+        settings back at once and raises DrsError, so a failed write never leaves a half-changed profile."""
         b = self._factory()
         try:
             j = self._load()
+            if not j and hasattr(b, "export"):  # first change of this test: whole store backed up first
+                self.journal.parent.mkdir(parents=True, exist_ok=True)
+                b.export(self.journal.with_name(f"nvidia_settings_backup_{int(time.time())}.nip"))
             for (scope, sid), _v in values.items():
                 k = f"{scope}:{sid}"
                 if k not in j:
@@ -208,13 +224,32 @@ class DrsSwitch:
             for (scope, sid), v in values.items():
                 b.set(scope, sid, int(v))
             b.save()
+        except Exception as e:
+            b.close()
+            self.restore({f"{sc}:{sid}" for sc, sid in values})
+            raise DrsError(f"NVIDIA settings not changed: {e}") from e
+        b.close()
+        bad = self.verify(values)
+        if bad:
+            self.restore({f"{sc}:{sid}" for sc, sid in values})
+            raise DrsError("The driver didn't keep " + ", ".join(bad) + ", so it was put back.")
+
+    def verify(self, values: dict[tuple[str, int], int | None]) -> list[str]:
+        """Names of settings that don't read back as given (None = not set) from a new session."""
+        b = self._factory()
+        try:
+            return [NAMES.get(sid, hex(sid)) for (scope, sid), v in values.items()
+                    if (b.get(scope, sid) if v is None else _u32(b.get(scope, sid))) != (None if v is None else _u32(v))]
         finally:
             b.close()
 
     def restore(self, only: set[str] | None = None) -> list[str]:
+        """Puts the originals back and checks they read back exactly; raises DrsError if one doesn't (the journal
+        keeps it, so the next start tries again)."""
         j = self._load()
         if not j:
             return []
+        want = {(k.split(":")[0], int(k.split(":")[1])): v for k, v in j.items() if only is None or k in only}
         b = self._factory()
         done = []
         try:
@@ -232,6 +267,15 @@ class DrsSwitch:
         finally:
             b.close()
             self._save_journal(j)
+        bad = self.verify(want)
+        if bad:
+            j = self._load()
+            for (sc, sid), v in want.items():
+                if NAMES.get(sid, hex(sid)) in bad:
+                    j[f"{sc}:{sid}"] = v
+            self._save_journal(j)
+            raise DrsError("These NVIDIA settings didn't read back as before: " + ", ".join(bad) +
+                           ". The app tries again at its next start.")
         return done
 
     def keep(self, values: dict[tuple[str, int], int]) -> None:

@@ -33,6 +33,8 @@ SOURCES = {
                   "https://github.com/NVIDIA/nvapi/blob/main/NvApiDriverSettings.h"),
     "l1t_50series": ("Level1Techs forum: G-SYNC in windowed mode with 3+ monitors on RTX 50 (user report)",
                      "https://forum.level1techs.com/t/nvidia-gsync-broken-on-50-series-gpus-with-more-than-2-monitors/234189"),
+    "iracing_fsr": ("iRacing support: Understanding Resolution Scaling (FSR renders below native)",
+                    "https://support.iracing.com/support/solutions/articles/31000167510-understanding-resolution-scaling"),
     "dn_g6": ("DisplayNinja: Odyssey G6 G65B review", "https://www.displayninja.com/samsung-s32bg65-review/"),
 }
 
@@ -79,6 +81,19 @@ def candidates(flat: dict, nv_now: dict | None, nv_problem: str | None, other_pl
                              ini={"AntiAliasMethod": "1", "MSAASamples": "4"}))
     elif aa == 1:
         skipped.append({"item": "MSAA", "why": f"Already at {samples}x, the highest the app tries."})
+    # Render scale: iRacing's only scaling is AMD FSR, which renders below native and upscales ("lower quality than
+    # without the feature", iRacing support). Native is therefore the top; there is no supersampling in the sim.
+    rs = _int(flat, "ResolutionScaling")
+    if rs is not None and rs > 0:
+        out.append(Candidate("fsr", "iRacing", "quality", "Render scale: native (FSR off)",
+                             "Full resolution instead of FSR upscaling: the sharpest, steadiest picture.",
+                             ini={"ResolutionScaling": "0"}, sources=("iracing_fsr",)))
+    else:
+        skipped.append({"item": "Render scale",
+                        "why": "VERIFIED: already at native resolution, the highest iRacing offers. Its only scaling, "
+                               "FSR, renders below native (iRacing support). Driver supersampling (DSR) can't apply to "
+                               "one window across 3 separate screens, so it isn't tried. Source: "
+                               + SOURCES["iracing_fsr"][1]})
     sq = _int(flat, "ShaderQuality")
     if sq is not None and sq < 3:
         out.append(Candidate("shaders", "iRacing", "quality", f"Shader quality {sq} to {sq + 1}",
@@ -139,7 +154,8 @@ def _m(c: dict, key: str, side: str):
     return ((c.get("metrics") or {}).get(key) or {}).get(side)
 
 
-def judge(comparisons: list[dict], cands: list[Candidate], bar: float, present_modes: dict | None = None) -> list[dict]:
+def judge(comparisons: list[dict], cands: list[Candidate], bar: float, present_modes: dict | None = None,
+          failed: set | None = None) -> list[dict]:
     """One row per candidate: keep, verdict, numbers, line. comparisons from analyze_bundle (variant name =
     candidate label)."""
     by = {c.get("variant"): c for c in comparisons}
@@ -154,7 +170,11 @@ def judge(comparisons: list[dict], cands: list[Candidate], bar: float, present_m
                "sources": [SOURCES[s] for s in cd.sources]}
         nums = (f"1% low {low_a:.0f} to {low_b:.0f} FPS, slowest 1% of frames {p99_a:.1f} to {p99_b:.1f} ms"
                 if None not in (low_a, low_b, p99_a, p99_b) else "not enough valid runs")
-        if v is None or None in (low_a, low_b):
+        if cd.id in (failed or ()):
+            row["verified"] = "NOT VERIFIED"
+            row["line"] = (f"{cd.label}: couldn't be switched on this PC, so it wasn't measured and nothing changed. "
+                           "The test log has the reason.")
+        elif v is None or None in (low_a, low_b):
             row["verified"] = "NOT VERIFIED"
             row["line"] = f"{cd.label}: not measured ({nums}). Left as it was. Run the test again to settle it."
         elif cd.kind == "quality":

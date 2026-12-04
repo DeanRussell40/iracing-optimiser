@@ -174,3 +174,49 @@ def test_stopping_puts_everything_back(tmp_path, drs):
     assert j["state"] == "stopped"
     assert f.read_text(encoding="utf-8") == INI and pc.active == plan0
     assert drs.store == {("app", nvdrs.PREFERRED_PSTATE): 0}
+
+
+def test_render_scale_raised_only_when_fsr_is_on():
+    c, sk = tuneall.candidates(flat() | {"resolutionscaling": "2"}, {}, None, None, 240)
+    assert next(x for x in c if x.id == "fsr").ini == {"ResolutionScaling": "0"}
+    c, sk = tuneall.candidates(flat() | {"resolutionscaling": "0"}, {}, None, None, 240)
+    assert "fsr" not in [x.id for x in c]
+    assert next(s for s in sk if s["item"] == "Render scale")["why"].startswith("VERIFIED")
+
+
+class BadDrs(FakeDrs):
+    def set(self, scope, sid, v):
+        if sid == nvdrs.NO_NEG_LODBIAS:
+            raise nvdrs.DrsError("refused")
+        super().set(scope, sid, v)
+
+
+class IgnoringDrs(FakeDrs):
+    def set(self, scope, sid, v):
+        if sid != nvdrs.QUALITY_ENHANCEMENTS:
+            super().set(scope, sid, v)  # the driver silently drops one value
+
+
+def test_failed_or_ignored_nvidia_write_leaves_nothing_half_changed(tmp_path, drs):
+    for backend in (BadDrs, IgnoringDrs):
+        sw = nvdrs.DrsSwitch(tmp_path, backend)
+        with pytest.raises(nvdrs.DrsError):
+            sw.set({("app", nvdrs.QUALITY_ENHANCEMENTS): nvdrs.TEXQ_HIGH, ("app", nvdrs.NO_NEG_LODBIAS): 1,
+                    ("app", nvdrs.PREFERRED_PSTATE): 1})
+        assert FakeDrs.store == {("app", nvdrs.PREFERRED_PSTATE): 0} and not sw.journal.exists()
+
+
+def test_failed_switch_is_reported_not_measured_and_not_kept(tmp_path, drs):
+    d = tmp_path / "ini"
+    d.mkdir()
+    f = d / "rendererDX11Monitor.ini"
+    f.write_text(INI, encoding="utf-8")
+    sim, pc = FakeSim(f), FakePowercfg()
+    api = make_api(tmp_path, sim_ctl=sim, sim_running=lambda: sim.running, drs_factory=BadDrs, powercfg=pc,
+                   refresh=lambda: 240)
+    assert api.start("tuneall", {"seconds": 0.6})["ok"]
+    j = wait_done(api, timeout=120)
+    assert j["state"] == "done", j["logs"][-6:]
+    rows = {x["id"]: x for x in json.loads((tmp_path / "tune_all.json").read_text(encoding="utf-8"))["rows"]}
+    assert not rows["texq"]["keep"] and rows["texq"]["verified"] == "NOT VERIFIED"
+    assert ("app", nvdrs.QUALITY_ENHANCEMENTS) not in FakeDrs.store and not (tmp_path / nvdrs.JOURNAL).exists()

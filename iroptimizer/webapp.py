@@ -988,7 +988,7 @@ class Api:
         sw = iniswitch.IniSwitch(self._out_dir, cfgi.renderer.path, **({"running": self._sim_running}
                                                                       if self._sim_running else {}),
                                  backup=lambda: applier.backup(cfgi.directory, "before_test"))
-        driver_box = {}
+        driver_box, failed = {}, set()
 
         def to(c):
             def f():
@@ -999,13 +999,22 @@ class Api:
                 if plan_sw:
                     plan_sw.restore()
                 if c is not None:
-                    if c.ini:
-                        sw.set(c.ini)
-                    if c.nv:
-                        drs.set(c.nv)
-                    if c.power_plan and plan_sw:
-                        plan_sw.switch(c.power_plan, active)
-                    self._log(job, "Changed: " + c.label)
+                    try:
+                        if c.ini:
+                            sw.set(c.ini)
+                        if c.nv:
+                            drs.set(c.nv)
+                        if c.power_plan and plan_sw:
+                            plan_sw.switch(c.power_plan, active)
+                        self._log(job, "Changed: " + c.label)
+                    except Exception as e:  # never half-changed: this one runs on your settings and isn't judged
+                        failed.add(c.id)
+                        sw.restore()
+                        drs.restore()
+                        if plan_sw:
+                            plan_sw.restore()
+                        self._log(job, f"Couldn't switch to {c.label} ({e}). Everything was put back; this step "
+                                       "runs on your settings and is reported as not measured.")
                 self._reopen_sim(job, driver, sim)
             return f
         variants = [bench.Variant("Your settings", settle_runs=1, apply=to(None))] + [
@@ -1013,7 +1022,8 @@ class Api:
         cfg = dataclasses.replace(cfg, seconds=min(cfg.seconds, 45.0), runs=4, warmup_runs=0, per_load=2)
         pref = float(self._settings().get("min_fps") or 120)
         job.tune = {"cands": cands, "skipped": skipped, "to": to, "sw": sw, "drs": drs, "plan_sw": plan_sw,
-                    "active": active, "bar": tuneall.SMOOTH_SHARE * pref, "driver_box": driver_box, "sim": sim}
+                    "active": active, "bar": tuneall.SMOOTH_SHARE * pref, "driver_box": driver_box, "sim": sim,
+                    "failed": failed}
         job.eta_extra_s = 6 * (cfg.seconds + cfg.settle_s + 2) + 4 * (90 + cfg.seconds)  # the final check
         job.cleanup = lambda: self._tuneall_cleanup(job)
         job.title = f"Make it better: {len(cands)} changes across iRacing, NVIDIA and Windows"
@@ -1027,7 +1037,7 @@ class Api:
         from . import bench, tuneall
         t = job.tune
         s1 = bench.analyze_bundle(bdir)
-        rows = tuneall.judge(s1.get("comparisons") or [], t["cands"], t["bar"], s1.get("present_modes"))
+        rows = tuneall.judge(s1.get("comparisons") or [], t["cands"], t["bar"], s1.get("present_modes"), t["failed"])
         for r in rows:
             self._log(job, f"[{r['verified']}] {r['line']}")
         comb = tuneall.combined(t["cands"], rows)
