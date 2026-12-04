@@ -265,9 +265,11 @@ class Api:
             self._reanalyse_old()
             focus = int(self._settings().get("focus", 1))
             key, problem = self._settings_state()
+            snap = self._snapshot()
             v = dashboard.view(self._bench_root, focus, self._elevation_problem(), self._machine_line(),
                                current_key=key, settings_problem=problem,
-                               capture={"simhub": self._simhub_capture()}, changes=self._changes())
+                               capture={"simhub": self._simhub_capture()}, changes=self._changes(),
+                               current_snap=snap)
             from . import version_label
             v["version"] = version_label()
             v["backups"] = self.backups()

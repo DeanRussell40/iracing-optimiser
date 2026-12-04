@@ -412,8 +412,33 @@ def focus_text(focus: int, history: list[dict]) -> dict:
             "pick": "No graphics trade-offs have been measured yet, so every position keeps your current settings."}
 
 
+def _test_snapshot(b: dict) -> dict | None:
+    """The settings snapshot a test was measured on (bench.json fingerprint.config)."""
+    try:
+        meta = json.loads((Path(b["path"]) / "bench.json").read_text(encoding="utf-8"))
+        return (meta.get("fingerprint") or {}).get("config") or None
+    except Exception:
+        return None
+
+
+def _changed_detail(history: list[dict], current_snap: dict | None) -> str:
+    from . import config_reader
+    if not current_snap:
+        return ""
+    old = _test_snapshot(history[-1])
+    if not old:
+        return ""
+    try:
+        diffs = config_reader.settings_diff(old, current_snap)
+    except Exception:
+        return ""
+    if not diffs:
+        return ""
+    return "What changed since the last test: " + config_reader.diff_text(diffs) + ". "
+
+
 def _settings_findings(history: list[dict], current: list[dict], settings_problem: str | None,
-                       capture: dict | None) -> list[dict]:
+                       capture: dict | None, current_snap: dict | None = None) -> list[dict]:
     out = []
     def add(level, title, detail="", action=None):
         out.append({"level": level, "title": title, "detail": detail, "action": action})
@@ -421,7 +446,9 @@ def _settings_findings(history: list[dict], current: list[dict], settings_proble
         add("warn", "Settings file: replay and race graphics differ", settings_problem)
     if history and not current:
         add("warn", "Your graphics settings changed since the last test",
-            "Earlier results were measured on other settings, so they don't describe your PC as it is now. They "
+            _changed_detail(history, current_snap) +
+            "If you didn't mean to change it, set it back in iRacing and the earlier results count again. "
+            "Otherwise: earlier results were measured on other settings, so they don't describe your PC as it is now. They "
             "stay on the Results screen, marked as other settings. Measure again for a new baseline.",
             {"id": "test:auto", "label": "Measure my PC"})
     elif current and current[-1].get("replay_mismatch") and not settings_problem:
@@ -461,7 +488,7 @@ def _change_finding(current: list[dict], changes: list[dict]) -> dict | None:
 
 def view(bench_root: Path, focus: int = 1, elevation_problem: str | None = None, machine: str = "",
          current_key: str | None = None, settings_problem: str | None = None, capture: dict | None = None,
-         changes: list[dict] | None = None) -> dict:
+         changes: list[dict] | None = None, current_snap: dict | None = None) -> dict:
     """current_key: fingerprint of the graphics settings on disk now. Only tests measured on those settings feed the
     readouts, findings, summary and next step; the rest stay in the chart and table, marked stale."""
     from .capture import capture_apps
@@ -494,7 +521,7 @@ def view(bench_root: Path, focus: int = 1, elevation_problem: str | None = None,
     if history and not current:
         fs = [f for f in fs if f["title"] != "Nothing measured yet"]
     at = 1 if elevation_problem else 0  # right after the "can't control iRacing" problem, which blocks everything
-    fs[at:at] = _settings_findings(history, current, settings_problem, capture)
+    fs[at:at] = _settings_findings(history, current, settings_problem, capture, current_snap)
     cf = _change_finding(current, changes or [])
     if cf:
         fs.insert(at, cf)
