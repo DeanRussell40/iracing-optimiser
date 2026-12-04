@@ -222,3 +222,32 @@ def test_presentmon_follows_the_sim_across_restarts():
     import inspect
     from iroptimizer import presentmon
     assert '"--terminate_on_proc_exit"' not in inspect.getsource(presentmon.Capture.start)
+
+
+def test_new_recorder_after_each_sim_restart(tmp_path):
+    """On Dean's PC PresentMon stopped seeing the sim once a test closed and reopened iRacing, so the floor check
+    recorded nothing after the first restart. Each settings switch now starts a fresh recorder."""
+    gen = [0]
+
+    class LosesSim(FakeCapture):
+        started: list = []
+        def start(self):
+            self.gen = gen[0]
+            LosesSim.started.append(self.path.name)
+            return super().start()
+        def running(self): return True
+        def size(self):  # only grows while the sim it attached to is alive
+            return int((time.time() - self.started_at) * 1000) if gen[0] == self.gen else 1
+        def stop(self):
+            if not self.path.exists():
+                super().stop()
+
+    def restart(): gen[0] += 1
+    vs = [bench.Variant("A", apply=restart, revert=restart), bench.Variant("B", apply=restart, revert=restart)]
+    cfg = bench.BenchConfig(seconds=0.3, runs=3, warmup_runs=0, settle_s=0.0, lead_trim_s=0.0)
+    bdir = bench.run_bench(cfg, tmp_path, FakeDriver(), LosesSim, log=lambda s: None, sampler=NoGpu(),
+                           fingerprint=dict, variants=vs)
+    assert LosesSim.started[0] == "presentmon_raw.csv" and len(LosesSim.started) >= 3
+    assert not list(bdir.glob("presentmon_raw_*.csv"))  # merged into the one log
+    s = json.loads((bdir / "summary.json").read_text(encoding="utf-8"))
+    assert all(r["metrics"]["frames"] > 50 for r in s["runs"])

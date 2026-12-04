@@ -139,6 +139,7 @@ def request_group_membership(remove: bool = False) -> bool:
 
 class Capture:
     """Proceso de PresentMon capturando iRacing a un CSV."""
+    _n = 0
 
     def __init__(self, exe: Path, out_csv: Path, session_name: str | None = None):
         self.exe = Path(exe)
@@ -148,7 +149,8 @@ class Capture:
         self.started_at: float | None = None
         # A unique trace-session name per capture: a session left behind by a crashed or elevated run can't
         # block the next one (Windows error 4201 on the first real bench).
-        self.session = session_name or f"{SESSION}_{os.getpid()}_{int(time.time())}"
+        Capture._n += 1  # several recorders in one test (one per sim process) need different session names
+        self.session = session_name or f"{SESSION}_{os.getpid()}_{int(time.time())}_{Capture._n}"
 
     def _terminate(self, name: str) -> None:
         try:
