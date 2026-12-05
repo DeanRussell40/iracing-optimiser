@@ -30,6 +30,16 @@ def _medians(runs: list[dict], variant: str) -> dict:
     return out
 
 
+def _graphics_from_meta(bdir: Path) -> dict | None:
+    """Bundles from before v0.38: the graphics values from the settings snapshot kept in bench.json."""
+    from .config_reader import graphics_values
+    try:
+        meta = json.loads((Path(bdir) / "bench.json").read_text(encoding="utf-8"))
+        return graphics_values(((meta.get("fingerprint") or {}).get("config")) or {}) or None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def load_bundle(bdir: Path) -> dict | None:
     p = Path(bdir) / "summary.json"
     try:
@@ -54,6 +64,7 @@ def load_bundle(bdir: Path) -> dict | None:
         "suspects": s.get("suspects") or [],
         "stutter_attribution": s.get("stutter_attribution") or {},
         "settings_key": s.get("settings_key"),
+        "graphics": s.get("graphics") if "graphics" in s else _graphics_from_meta(bdir),
         "replay_mismatch": s.get("replay_mismatch") or [],
         "background": s.get("background") or [],
         "present_mode": s.get("present_mode") or {},
@@ -493,8 +504,15 @@ def view(bench_root: Path, focus: int = 1, elevation_problem: str | None = None,
     readouts, findings, summary and next step; the rest stay in the chart and table, marked stale."""
     from .capture import capture_apps
     history = load_history(bench_root)
+    from .config_reader import graphics_diff, graphics_values
+    cur_g = graphics_values(current_snap) if current_snap else {}
     for b in history:
-        b["stale"] = current_key is not None and b.get("settings_key") != current_key
+        if cur_g and b.get("graphics"):
+            # only a real graphics difference hides a result; iRacing rewriting other lines no longer does
+            b["differs"] = graphics_diff(b["graphics"], cur_g)
+            b["stale"] = bool(b["differs"])
+        else:
+            b["stale"] = current_key is not None and b.get("settings_key") != current_key
     current = [b for b in history if not b["stale"]]
     capture = dict(capture or {})
     if current:

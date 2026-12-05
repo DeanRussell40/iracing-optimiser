@@ -30,6 +30,16 @@ VSYNC_FORCE_ON, VSYNC_APP = 0x47814940, 0x60925292
 TEXQ_HIGH = 0xFFFFFFF6
 THREAD_CONTROL = 0x20C1221E           # "Threaded optimization": 0 auto (default), 1 on, 2 off
 AO_MODE = 0x00667329                  # "Ambient Occlusion": 0 off, 1 low, 2 medium, 3 high
+FXAA_ENABLE = 0x1074C972              # 0 off, 1 on
+AA_MODE_SELECTOR = 0x107EFC5B         # 0 application-controlled, 1 override, 2 enhance the application setting
+AA_MODE_METHOD = 0x10D773D2           # the driver's AA level: 0x25 = 8xQ (8x multisampling)
+AA_TR_MULTISAMPLE = 0x10FC2D9C        # transparency multisampling: 4 on
+AA_TR_SUPERSAMPLE = 0x10D48A85        # transparency supersampling: 0x14 = 2x (Profile Inspector's value list)
+MFAA = 0x0098C1AC                     # "Enable sample interleaving (MFAA)": 1 on
+PRERENDERLIMIT = 0x007BA09E           # "Maximum pre-rendered frames": 0 app-controlled, 1 = Low Latency Mode On
+LOW_LATENCY_MODE = 0x0005F543         # NOT in NVIDIA's public list: 0 off, 1 on, 2 ultra (Profile Inspector users)
+RBAR_FEATURE = 0x000F00BA             # NOT in NVIDIA's public list: rBAR Feature, 1 = enabled (Profile Inspector)
+RBAR_OPTIONS = 0x000F00BB             # NOT in NVIDIA's public list: rBAR Options, 1 (Profile Inspector)
 AO_MODE_ACTIVE = 0x00664339           # "NVIDIA Predefined Ambient Occlusion Usage": 1 = the driver supports AO here
 
 NAMES = {VRR_MODE: "G-SYNC mode (global)", VRR_APP_OVERRIDE: "G-SYNC for iRacing", VSYNCMODE: "Vertical sync",
@@ -37,7 +47,12 @@ NAMES = {VRR_MODE: "G-SYNC mode (global)", VRR_APP_OVERRIDE: "G-SYNC for iRacing
          QUALITY_ENHANCEMENTS: "Texture filtering quality", NO_NEG_LODBIAS: "Texture filtering negative LOD bias",
          ANISO_MODE_SELECTOR: "Anisotropic filtering mode", ANISO_MODE_LEVEL: "Anisotropic filtering",
          THREAD_CONTROL: "Threaded optimization", AO_MODE: "Ambient occlusion",
-         AO_MODE_ACTIVE: "NVIDIA predefined ambient occlusion usage"}
+         AO_MODE_ACTIVE: "NVIDIA predefined ambient occlusion usage", FXAA_ENABLE: "FXAA",
+         AA_MODE_SELECTOR: "Antialiasing mode", AA_MODE_METHOD: "Antialiasing setting",
+         AA_TR_MULTISAMPLE: "Antialiasing transparency multisampling",
+         AA_TR_SUPERSAMPLE: "Antialiasing transparency supersampling", MFAA: "MFAA",
+         PRERENDERLIMIT: "Maximum pre-rendered frames", LOW_LATENCY_MODE: "Low latency mode", RBAR_FEATURE: "Resizable BAR",
+         RBAR_OPTIONS: "Resizable BAR options"}
 
 _IDS = {"Initialize": 0x0150E828, "CreateSession": 0x0694D52E, "LoadSettings": 0x375DBD6B,
         "GetBaseProfile": 0xDA8466A0, "FindApplicationByName": 0xEEE566B2, "FindProfileByName": 0x7E4A9A0B,

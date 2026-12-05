@@ -57,8 +57,8 @@ def _all_values(f: IniFile) -> dict[str, str]:
 
 class IniSwitch:
     def __init__(self, state_dir: Path, ini_path: Path, running: Callable[[], bool] = _running_default,
-                 backup: Callable[[], object] | None = None):
-        self.state = Path(state_dir) / STATE
+                 backup: Callable[[], object] | None = None, state_name: str = STATE):
+        self.state = Path(state_dir) / state_name
         self.ini = Path(ini_path)
         self.running = running
         self.backup = backup
@@ -135,13 +135,16 @@ class IniSwitch:
 
 
 def restore_leftover(state_dir: Path, running: Callable[[], bool] = _running_default) -> dict | None:
-    """At start: puts back settings a crashed test left changed, if the sim is closed. Never raises."""
-    st = Path(state_dir) / STATE
-    if not st.is_file():
-        return None
-    try:
-        if running():
-            return None
-        return IniSwitch(state_dir, Path(json.loads(st.read_text(encoding="utf-8"))["ini"]), running).restore()
-    except Exception:
-        return None
+    """At start: puts back settings a crashed test left changed (renderer, core.ini, app.ini), if the sim is closed.
+    Never raises. Returns what the renderer file got back, or that of another file."""
+    out = None
+    for st in sorted(Path(state_dir).glob("ini_restore*.json")):
+        try:
+            if running():
+                return None
+            r = IniSwitch(state_dir, Path(json.loads(st.read_text(encoding="utf-8"))["ini"]), running,
+                          state_name=st.name).restore()
+            out = out or r
+        except Exception:
+            continue
+    return out
