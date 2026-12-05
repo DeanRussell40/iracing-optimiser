@@ -59,7 +59,9 @@ def _bundled_dirs() -> list[Path]:
 
 
 def _resource_dirs() -> list[Path]:
-    return [*_bundled_dirs(), cache_dir()]
+    # The stable copy first: a PresentMon started from the exe's temp folder keeps that folder locked, so Windows
+    # can't delete it when the app closes ("Failed to remove temporary directory").
+    return [cache_dir(), *_bundled_dirs()]
 
 
 def ensure_cached() -> Path | None:

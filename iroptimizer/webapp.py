@@ -1308,6 +1308,22 @@ class Api:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
+    def shutdown(self) -> None:
+        """The window has closed: stop the race monitor and any PresentMon still running, so nothing is left
+        recording in the background and Windows can delete the app's temp folder."""
+        try:
+            stop = getattr(self, "_update_stop", None)
+            if stop is not None:
+                stop.set()
+            self._race.stop()
+        except Exception:
+            pass
+        try:
+            from . import winsys
+            winsys.stop_child_tools()
+        except Exception:
+            pass
+
     # ------------------------------------------------------------------ updates
     UPDATE_EVERY_S = 20 * 60   # while the app is open, look for a newer build this often
 
@@ -1489,9 +1505,23 @@ def main(out_dir: Path | None = None) -> bool:
         simwatch.start(api._out_dir)  # learns the sim's start-up command line for unattended restarts later
     except Exception:
         pass
+    if getattr(sys, "frozen", False):
+        threading.Thread(target=_clean_temp, daemon=True).start()
     try:
         webview.start(gui="edgechromium" if sys.platform == "win32" else None, debug=bool(os.environ.get("IRO_DEBUG")))
     except Exception:
         traceback.print_exc()
         return False
+    finally:
+        api.shutdown()
     return True
+
+
+def _clean_temp() -> None:
+    try:
+        from . import winsys
+        n = winsys.clean_old_temp_folders()
+        if n:
+            applog.get().info("deleted %d temp folder(s) left by earlier closes", n)
+    except Exception:
+        applog.get().exception("temp folder cleanup failed")

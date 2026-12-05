@@ -494,3 +494,53 @@ def resume_leftovers(state_dir: Path) -> int:
         except OSError:
             pass
     return n
+
+
+def stop_child_tools(names: tuple[str, ...] = ("presentmon",)) -> int:
+    """Ends helper programs this app started that are still running (PresentMon). Returns how many."""
+    import psutil
+    n = 0
+    try:
+        kids = psutil.Process().children(recursive=True)
+    except Exception:
+        return 0
+    for p in kids:
+        try:
+            if (p.name() or "").lower().startswith(names):
+                p.terminate()
+                n += 1
+        except Exception:
+            pass
+    try:
+        psutil.wait_procs(kids, timeout=3)
+    except Exception:
+        pass
+    return n
+
+
+def clean_old_temp_folders(temp: str | None = None, current: str | None = None) -> int:
+    """Deletes temp _MEI folders an earlier copy of this app couldn't remove when it closed. Only folders that hold
+    this app's own files, never the running copy's. A folder still in use can't be renamed on Windows, so it is
+    renamed first and only deleted when that works. Returns how many were deleted."""
+    import shutil
+    import tempfile
+    temp_dir = Path(temp or tempfile.gettempdir())
+    current = os.path.normcase(os.path.abspath(current or getattr(sys, "_MEIPASS", "") or "~none~"))
+    n = 0
+    try:
+        folders = [d for d in temp_dir.glob("_MEI*") if d.is_dir()]
+    except OSError:
+        return 0
+    for d in folders:
+        if os.path.normcase(os.path.abspath(d)) == current:
+            continue
+        if not (d / "iroptimizer" / "webui" / "index.html").is_file():
+            continue   # another program's folder
+        try:
+            gone = d.with_name(d.name + "_old")
+            os.rename(d, gone)
+        except OSError:
+            continue   # in use by a running copy
+        shutil.rmtree(gone, ignore_errors=True)
+        n += 1
+    return n

@@ -572,3 +572,32 @@ def test_update_loop_rechecks(tmp_path):
     time.sleep(0.4)
     api._update_stop.set()
     assert len(calls) >= 3
+
+
+def test_old_temp_folders_cleaned(tmp_path):
+    from iroptimizer import winsys
+    ours, current, other = tmp_path / "_MEI111", tmp_path / "_MEI222", tmp_path / "_MEI333"
+    for d in (ours, current):
+        (d / "iroptimizer" / "webui").mkdir(parents=True)
+        (d / "iroptimizer" / "webui" / "index.html").write_text("x")
+    (other / "lib").mkdir(parents=True)
+    assert winsys.clean_old_temp_folders(str(tmp_path), str(current)) == 1
+    assert not ours.exists() and current.exists() and other.exists()
+
+
+def test_shutdown_stops_race_monitor(tmp_path):
+    api = make_api(tmp_path)
+    stopped = []
+    api._race.stop = lambda: stopped.append(1) or {"ok": True}
+    api.shutdown()
+    assert stopped == [1]
+
+
+def test_presentmon_prefers_stable_copy(tmp_path, monkeypatch):
+    from iroptimizer import presentmon
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(presentmon.sys, "_MEIPASS", str(tmp_path / "_MEI1"), raising=False)
+    for d in (presentmon.cache_dir(), tmp_path / "_MEI1" / "tools"):
+        d.mkdir(parents=True)
+        (d / "PresentMon.exe").write_bytes(b"x")
+    assert presentmon.find_exe() == presentmon.cache_dir() / "PresentMon.exe"
