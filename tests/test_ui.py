@@ -601,3 +601,25 @@ def test_presentmon_prefers_stable_copy(tmp_path, monkeypatch):
         d.mkdir(parents=True)
         (d / "PresentMon.exe").write_bytes(b"x")
     assert presentmon.find_exe() == presentmon.cache_dir() / "PresentMon.exe"
+
+
+def test_leftover_recorders_cleaned(monkeypatch):
+    import os
+    from iroptimizer import presentmon
+    me = os.getpid()
+    out = (f"iRacingOptimizer_5384_1796512357_1  Trace  Running\n"
+           f"iRacingOptimizer_{me}_1796512999_1  Trace  Running\nEventlog-Security  Trace  Running\n")
+    assert presentmon.stale_sessions(out, lambda pid: pid == me) == ["iRacingOptimizer_5384_1796512357_1"]
+
+    class P:
+        def __init__(self, name, ppid): self.info, self.killed = {"name": name, "ppid": ppid}, False
+        def kill(self): self.killed = True
+    orphan, mine, other = P("PresentMon.exe", 999999), P("PresentMon.exe", me), P("notepad.exe", 999999)
+    calls = []
+    def run(args):
+        calls.append(args)
+        return out if "query" in args else ""
+    r = presentmon.clean_leftovers(run=run, procs=lambda: [orphan, mine, other])
+    assert r == {"processes": 1, "sessions": 1}
+    assert orphan.killed and not mine.killed and not other.killed
+    assert calls[-1][1:] == ["stop", "iRacingOptimizer_5384_1796512357_1", "-ets"]
