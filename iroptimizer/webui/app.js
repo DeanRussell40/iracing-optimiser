@@ -391,6 +391,7 @@ async function watchUpdate(tries = 0) {
   if (u.state === "checking" && tries < 20) { setTimeout(() => watchUpdate(tries + 1), 3000); return; }
   $("update").hidden = !u.available;
 }
+setInterval(() => { if ($("update").hidden) watchUpdate(); }, 5 * 60 * 1000);  // the app re-checks every 20 min
 async function installUpdate() {
   const ok = await dialog({title: "Install the newest build?",
     html: "<p>Downloads it from this app's GitHub page, checks it against the published checksum, replaces this exe and restarts. Your results and backups are kept.</p>",

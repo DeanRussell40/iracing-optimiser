@@ -1308,18 +1308,57 @@ class Api:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
+    def shutdown(self) -> None:
+        """The window has closed: stop the race monitor and any PresentMon still running, so nothing is left
+        recording in the background and Windows can delete the app's temp folder."""
+        try:
+            stop = getattr(self, "_update_stop", None)
+            if stop is not None:
+                stop.set()
+            self._race.stop()
+        except Exception:
+            pass
+        try:
+            from . import winsys
+            winsys.stop_child_tools()
+        except Exception:
+            pass
+
     # ------------------------------------------------------------------ updates
-    def _check_update(self) -> None:
+    UPDATE_EVERY_S = 20 * 60   # while the app is open, look for a newer build this often
+
+    def _check_update(self, first: bool = True) -> None:
+        if self._update.get("state") in ("installing", "done"):
+            return
         up = self._updater
         if up is None:
             from . import selfupdate as up
-        up.cleanup()
+        if first:
+            up.cleanup()
         r = up.check()
+        if self._update.get("state") in ("installing", "done"):
+            return
+        if not first and r.get("error") and self._update.get("available"):
+            return   # a failed re-check keeps the update already found
         r["state"] = "ready" if r.get("available") else "current"
         self._update = r
 
+    def _update_loop(self, stop: threading.Event) -> None:
+        """Checks at start, then every UPDATE_EVERY_S while the app is open. It only shows the Update bar:
+        nothing is installed or restarted unless the user presses Update, which is refused during a test."""
+        first = True
+        while True:
+            try:
+                self._check_update(first)
+            except Exception:
+                applog.get().exception("update check failed")
+            first = False
+            if stop.wait(self.UPDATE_EVERY_S):
+                return
+
     def start_update_check(self) -> None:
-        threading.Thread(target=self._check_update, daemon=True).start()
+        self._update_stop = threading.Event()
+        threading.Thread(target=self._update_loop, args=(self._update_stop,), daemon=True).start()
 
     def update_status(self) -> dict:
         u = self._update
@@ -1466,9 +1505,23 @@ def main(out_dir: Path | None = None) -> bool:
         simwatch.start(api._out_dir)  # learns the sim's start-up command line for unattended restarts later
     except Exception:
         pass
+    if getattr(sys, "frozen", False):
+        threading.Thread(target=_clean_temp, daemon=True).start()
     try:
         webview.start(gui="edgechromium" if sys.platform == "win32" else None, debug=bool(os.environ.get("IRO_DEBUG")))
     except Exception:
         traceback.print_exc()
         return False
+    finally:
+        api.shutdown()
     return True
+
+
+def _clean_temp() -> None:
+    try:
+        from . import winsys
+        n = winsys.clean_old_temp_folders()
+        if n:
+            applog.get().info("deleted %d temp folder(s) left by earlier closes", n)
+    except Exception:
+        applog.get().exception("temp folder cleanup failed")
