@@ -63,7 +63,7 @@ def apply_changes(changes: list[dict], ini_dir: Path, renderer_file: str | None,
     if not dry_run and iracing_running():
         raise RuntimeError(_("Cierra iRacing antes de aplicar: el simulador reescribe los .ini al salir."))
     files = {"renderer": safe_renderer(renderer_file), "app": "app.ini"}
-    log, opened, applied = [], {}, []
+    log, opened, applied, ranges = [], {}, [], {}
     for c in changes:
         if c.get("file") not in files:
             log.append(_("  ! tipo de archivo no permitido: {p0}", p0=str(c.get('file'))[:20]))
@@ -80,6 +80,17 @@ def apply_changes(changes: list[dict], ini_dir: Path, renderer_file: str | None,
             continue
         if str(before) == str(c["proposed"]):
             applied.append(c)
+            continue
+        if fname not in ranges:
+            from .tuneall import ranges_from_comments
+            ranges[fname] = ranges_from_comments(path)
+        top = ranges[fname].get(c["key"])
+        try:
+            out_of_range = top is not None and not (0 <= int(c["proposed"]) <= top)
+        except (TypeError, ValueError):
+            out_of_range = False
+        if out_of_range:
+            log.append(f"  ! {fname}: {c['key']}={c['proposed']} skipped: iRacing's own comment allows 0 to {top}")
             continue
         try:
             ini.set(c["key"], c["proposed"], c.get("section"))

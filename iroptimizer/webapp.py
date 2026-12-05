@@ -74,7 +74,7 @@ class Api:
                  sim_ctl=None, sim_running: Callable[[], bool] | None = None,
                  simhub_capture: Callable | None = None, audit_parts: dict | None = None,
                  powercfg: Callable | None = None, reopener=None, drs_factory=None,
-                 refresh: Callable[[], int | None] | None = None):
+                 refresh: Callable[[], int | None] | None = None, win_backend=None):
         self._out_dir = Path(out_dir) if out_dir else default_out_dir()
         self._bench_root = self._out_dir / "bench"
         applog.setup(self._out_dir)
@@ -119,6 +119,10 @@ class Api:
         from . import iniswitch
         self._ini_restored = iniswitch.restore_leftover(self._out_dir, **({"running": sim_running} if sim_running
                                                                           else {}))
+        from . import winswitch
+        self._win_backend = win_backend
+        self._win_restored = (winswitch.restore_leftover(self._out_dir, win_backend)
+                              if win_backend or sys.platform == "win32" else False)
         from . import nvdrs
         self._drs_factory = drs_factory or nvdrs.NvApiBackend
         self._refresh = refresh
@@ -965,10 +969,35 @@ class Api:
                     nv_now[sid] = drs.current("app", sid)
                 except Exception:
                     pass
-            try:
-                nv_now["ao_supported"] = drs.effective("app", nvdrs.AO_MODE_ACTIVE)
-            except Exception:
-                pass
+            for key, sid in (("ao_supported", nvdrs.AO_MODE_ACTIVE), ("rbar", nvdrs.RBAR_FEATURE)):
+                try:
+                    nv_now[key] = drs.effective("app", sid)
+                except Exception:
+                    pass
+        # iRacing's own value ranges, from the comments in the renderer file ("; 0=low, 1=med, 2=high")
+        maxes = tuneall.ranges_from_comments(cfgi.renderer.path)
+        other_files, fsw = {}, {}
+        for fk in ("core", "app"):
+            pth = Path(cfgi.directory) / f"{fk}.ini"
+            if pth.is_file():
+                try:
+                    from .iniio import IniFile
+                    other_files[fk] = {k: IniFile(pth).get(k) for k in tuneall.FILE_KEYS[fk]
+                                       if IniFile(pth).get(k) is not None}
+                except Exception:
+                    other_files[fk] = {}
+                fsw[fk] = iniswitch.IniSwitch(self._out_dir, pth, **({"running": self._sim_running}
+                                                                    if self._sim_running else {}),
+                                              state_name=f"ini_restore_{fk}.json")
+        from . import winswitch
+        wsw = winswitch.WinSwitch(self._out_dir, self._win_backend)
+        win_now = {}
+        try:
+            win_now["gamemode"] = wsw.b.get(winswitch.GAME_MODE)
+            if win_now["gamemode"] is None:
+                win_now["gamemode"] = 1  # absent = on (Windows' default)
+        except Exception:
+            pass
         kw = {"run": self._powercfg} if self._powercfg else {}
         other, plan_sw, active = None, None, None
         try:
@@ -983,7 +1012,14 @@ class Api:
             refresh = self._refresh() if self._refresh else (hardware.display_info() or {}).get("refresh")
         except Exception:
             refresh = None
-        cands, skipped = tuneall.candidates(flat, nv_now, nv_problem, other, refresh)
+        scheme = active
+        try:
+            if scheme:
+                win_now["parking"] = wsw.b.get(("pcfg", scheme, winswitch.SUB_PROCESSOR, winswitch.CPMINCORES))
+        except Exception:
+            pass
+        cands, skipped = tuneall.candidates(flat, nv_now, nv_problem, other, refresh, maxes=maxes,
+                                            other=other_files, win_now=win_now, scheme=scheme)
         try:
             prev = json.loads((self._out_dir / "tune_all.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -1001,38 +1037,46 @@ class Api:
                                  backup=lambda: applier.backup(cfgi.directory, "before_test"))
         driver_box, failed = {}, set()
 
+        def restore_all():
+            sw.restore()
+            for x in fsw.values():
+                x.restore()
+            drs.restore()
+            wsw.restore()
+            if plan_sw:
+                plan_sw.restore()
+
         def to(c):
             def f():
                 driver = driver_box["d"]
                 self._close_sim(job, driver, sim)
-                sw.restore()
-                drs.restore()
-                if plan_sw:
-                    plan_sw.restore()
+                restore_all()
                 if c is not None:
                     try:
                         if c.ini:
                             sw.set(c.ini)
+                        for fk, vals in c.files.items():
+                            fsw[fk].set(vals)
                         if c.nv:
                             drs.set(c.nv)
+                        if c.win:
+                            wsw.set(c.win)
                         if c.power_plan and plan_sw:
                             plan_sw.switch(c.power_plan, active)
                         self._log(job, "Changed: " + c.label)
                     except Exception as e:  # never half-changed: this one runs on your settings and isn't judged
                         failed.add(c.id)
-                        sw.restore()
-                        drs.restore()
-                        if plan_sw:
-                            plan_sw.restore()
+                        restore_all()
                         self._log(job, f"Couldn't switch to {c.label} ({e}). Everything was put back; this step "
                                        "runs on your settings and is reported as not measured.")
                 self._reopen_sim(job, driver, sim)
             return f
         variants = [bench.Variant("Your settings", settle_runs=1, apply=to(None))] + [
             bench.Variant(c.label, settle_runs=1, apply=to(c), description=c.why) for c in cands]
-        cfg = dataclasses.replace(cfg, seconds=min(cfg.seconds, 60.0), runs=6, warmup_runs=0, per_load=3)
+        cfg = dataclasses.replace(cfg, seconds=min(cfg.seconds, 60.0), runs=4, warmup_runs=0, per_load=2)
         pref = float(self._settings().get("min_fps") or 120)
         job.tune = {"cands": cands, "skipped": skipped, "to": to, "sw": sw, "drs": drs, "plan_sw": plan_sw,
+                    "fsw": fsw, "wsw": wsw, "restore_all": restore_all,
                     "active": active, "bar": tuneall.SMOOTH_SHARE * pref, "driver_box": driver_box, "sim": sim,
                     "failed": failed}
         job.eta_extra_s = 12 * (cfg.seconds + cfg.settle_s + 2) + 4 * (90 + cfg.seconds + cfg.settle_s)  # final check
@@ -1090,15 +1134,17 @@ class Api:
         good (journals dropped so no restore undoes them). A backup of iRacing's files was made at the start."""
         t = job.tune
         self._close_sim(job, t["driver_box"]["d"], t["sim"])
-        t["sw"].restore()
-        t["drs"].restore()
-        if t["plan_sw"]:
-            t["plan_sw"].restore()
+        t["restore_all"]()
         if comb.ini:
             t["sw"].set(comb.ini)
             t["sw"].state.unlink(missing_ok=True)
+        for fk, vals in comb.files.items():
+            t["fsw"][fk].set(vals)
+            t["fsw"][fk].state.unlink(missing_ok=True)
         if comb.nv:
             t["drs"].keep(comb.nv)
+        if comb.win:
+            t["wsw"].keep(comb.win)
         if comb.power_plan and t["plan_sw"]:
             t["plan_sw"].switch(comb.power_plan, t["active"])
             t["plan_sw"].state.unlink(missing_ok=True)
@@ -1109,13 +1155,11 @@ class Api:
         t = getattr(job, "tune", None)
         if not t:
             return
-        if t["sw"].state.is_file() or t["drs"].journal.is_file() or (t["plan_sw"] and t["plan_sw"].state.is_file()):
+        if (t["sw"].state.is_file() or t["drs"].journal.is_file() or t["wsw"].journal.is_file()
+                or any(x.state.is_file() for x in t["fsw"].values()) or (t["plan_sw"] and t["plan_sw"].state.is_file())):
             if "d" in t["driver_box"]:
                 self._close_sim(job, t["driver_box"]["d"], t["sim"])
-            t["sw"].restore()
-            t["drs"].restore()
-            if t["plan_sw"]:
-                t["plan_sw"].restore()
+            t["restore_all"]()
             self._log(job, "Everything the test changed was put back. iRacing was closed to do that.")
 
     def _save_floor(self, fv: dict) -> None:

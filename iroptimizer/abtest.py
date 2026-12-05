@@ -26,6 +26,8 @@ COMPARE_KEYS = (
     ("stutters_per_min", "Stutters per minute", True),
     ("pacing_error_ms", "Pacing error", True),
     ("avg_fps", "Average FPS", False),
+    ("display_latency_p50_ms", "Latency (PresentMon, CPU start to screen)", True),
+    ("gpu_busy_p50_ms", "GPU time per frame", True),
 )
 
 

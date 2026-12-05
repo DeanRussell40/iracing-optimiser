@@ -590,6 +590,14 @@ def _settings_key(fp: dict) -> str | None:
         return None
 
 
+def _graphics(fp: dict) -> dict:
+    from . import config_reader
+    try:
+        return config_reader.graphics_values(fp.get("config") or {})
+    except Exception:
+        return {}
+
+
 def _replay_mismatch(fp: dict, low1: float | None = None) -> list[dict]:
     from . import config_reader
     try:
@@ -667,6 +675,7 @@ def analyze_bundle(bdir: Path) -> dict:
         "columns": info.get("columns"),
         "surface": surf,
         "settings_key": _settings_key(fp),
+        "graphics": _graphics(fp),
         "replay_mismatch": _replay_mismatch(fp, _median_low1(per_variant[base])),
         "mismatch_v2": True,
         "display": fp.get("hardware", {}).get("display"),

@@ -120,6 +120,29 @@ def settings_key(snap: dict) -> str | None:
     return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:12]  # nosec B324 (a fingerprint, not security)
 
 
+# The race graphics settings that change what a test measures. Everything else in the file (window placement,
+# keys iRacing rewrites by itself, values it normalises on launch) no longer hides earlier results.
+GRAPHICS_KEYS = ("AntiAliasMethod", "MSAASamples", "ShaderQuality", "ShadowMapType", "DynamicShadowMaps",
+                 "ShadowDetail", "MaxCarsToDraw", "ResolutionScaling", "MaxAniso", "LimitFrameRate",
+                 "DesiredFPSLimit", "VerticalSync", "NvReflexMode", "SSAO", "ParticleDetail", "ParticlesSoft",
+                 "HeatHaze", "SkyRefreshRate", "CarDetail", "ObjectDetail", "PitObjectDetail", "GrandstandDetail",
+                 "CrowdDetail", "WeekendDetail", "MirrorDetail", "MotionBlurDrivingCams", "LODMinFPSTarget",
+                 "EnableHDR", "DepthOfField", "NumDynamicCubemaps", "Sharpening", "RenderNumSurfaces")
+
+
+def graphics_values(snap: dict) -> dict[str, str]:
+    """{key: value} of GRAPHICS_KEYS in the race section ([Graphics Options]) of the renderer file."""
+    rend = (snap or {}).get("renderer") or {}
+    sec = next((kv for name, kv in rend.items() if name.lower() == "graphics options"), None) or {}
+    low = {k.lower(): str(v).strip() for k, v in sec.items()}
+    return {k: low[k.lower()] for k in GRAPHICS_KEYS if k.lower() in low}
+
+
+def graphics_diff(old: dict, new: dict) -> list[str]:
+    """["MSAASamples 4 to 2", ...] for keys both sides have and that differ."""
+    return [f"{k} {old[k]} to {new[k]}" for k in GRAPHICS_KEYS if k in old and k in new and old[k] != new[k]]
+
+
 def _keyed(snap: dict) -> dict:
     """What settings_key hashes, flattened to {(file, section, key): value}."""
     out = {}

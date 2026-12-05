@@ -43,27 +43,49 @@ SOURCES = {
                   "https://www.nvidia.com/en-us/geforce/news/reflex-low-latency-platform/"),
     "nv_smooth": ("NVIDIA: NVIDIA App update adds Smooth Motion (driver frame generation, DirectX 11/12)",
                   "https://www.nvidia.com/en-us/geforce/news/nvidia-app-update-dlss-overrides-and-more/"),
+    "npi_aa": ("NVIDIA Profile Inspector guide: anti-aliasing settings and values (most DX11 games ignore forced AA)",
+               "https://nividiaprofileinspector.org/nvidia-profile-inspector-antialiasing/"),
+    "ir_reflex": ("iRacing's own rendererDX11.ini comment: NvReflexMode 0=off, 1=on, 2=on+boost (copy on GitHub)",
+                  "https://github.com/2m/iracing-config/blob/master/rendererDX11.ini"),
+    "ir_reflex_notes": ("iRacing 2022 Season 1 Patch 2 release notes (Reflex and boost mode)",
+                        "https://support.iracing.com/support/solutions/articles/31000163283-2022-season-1-patch-2-release-notes-2022-01-25-03-"),
+    "g3d_llm": ("Guru3D forum: Low Latency Mode flag 0x0005F543, 0 off, 1 on, 2 ultra (user report)",
+                "https://forums.guru3d.com/threads/new-ultra-low-latency-mode-from-nvidia-in-new-drivers-pros-and-cons.428179/page-2"),
+    "ms_parking": ("Microsoft: processor power management options (core parking minimum cores)",
+                   "https://learn.microsoft.com/en-us/windows-hardware/customize/power-settings/options-for-perf-state-engine-coreparkingmincores"),
+    "npi_rebar": ("NVIDIA Profile Inspector guide: forcing Resizable BAR per game (rBAR Feature and Options)",
+                  "https://nividiaprofileinspector.org/nvidia-profile-inspector-rebar/"),
+    "ir_ini": ("iRacing's own comments in rendererDX11.ini, read from your file (value ranges)", ""),
+    "comm_7800x3d": ("Community guide (7800X3D + triples), low trust",
+                     "https://rcsracing93.github.io/iracing-stutter-fix/guide.html"),
+    "nv_mfaa": ("NVIDIA: MFAA delivers better performance and superior image quality",
+                "https://www.nvidia.com/en-us/geforce/news/multi-frame-sampled-anti-aliasing-delivers-better-performance-and-superior-image-quality"),
 }
+
+GPU_EFFECT_PCT = 3.0  # a driver image setting that changes GPU time per frame by less than this did nothing measurable
 
 RETEST = ("msaa",)  # measured close to the bar on 5 Dec: measured again, with longer runs
 
 
 def _src(key: str) -> str:
-    return " Source: " + SOURCES[key][0] + ", " + SOURCES[key][1] + "."
+    return " Source: " + SOURCES[key][0] + (", " + SOURCES[key][1] if SOURCES[key][1] else "") + "."
+
+
+# iRacing quality groups, raised to the top of the range iRacing's own comment gives in your file. Dean's order.
+QUALITY_GROUPS = [
+    ("shadowdetail", "Shadow detail and dynamic shadows: max", "More shadows on cars and objects.",
+     ("ShadowDetail", "DynamicShadowMaps")),
+    ("ssao", "Ambient occlusion (iRacing SSAO) on", "Soft contact shadows where objects meet.", ("SSAO",)),
+    ("effects", "Effects up: particles, soft particles, heat haze, sky", "Richer smoke, dust, heat and sky.",
+     ("ParticleDetail", "ParticlesSoft", "HeatHaze", "SkyRefreshRate")),
+    ("detail", "Trackside detail up: cars, objects, pits, grandstands, crowd, event", "Fuller trackside scenery.",
+     ("CarDetail", "ObjectDetail", "PitObjectDetail", "GrandstandDetail", "CrowdDetail", "WeekendDetail")),
+    ("mirrordetail", "Mirror detail high", "More detail in the mirrors.", ("MirrorDetail",)),
+]
 
 
 # Every other NVIDIA 3D setting, and why the test doesn't switch it.
 NV_NOT_TRIED = [
-    ("Antialiasing mode, setting, transparency and gamma correction (driver)",
-     "NOT VERIFIED that the driver can force anti-aliasing into iRacing's DirectX 11 renderer. NVIDIA calls "
-     "application-controlled the preferred setting for programs with their own anti-aliasing, and iRacing has MSAA, "
-     "which is tested instead." + _src("nv_cpl")),
-    ("FXAA (driver)",
-     "VERIFIED: NVIDIA aims FXAA at programs without hardware anti-aliasing; iRacing has MSAA. It filters the whole "
-     "image, mirrors and text included." + _src("nv_cpl")),
-    ("Low latency mode and maximum pre-rendered frames",
-     "VERIFIED: iRacing's own NVIDIA Reflex is on (read from your settings 4 Dec), and NVIDIA offers Low Latency Mode "
-     "as the fallback for games without Reflex." + _src("nv_reflex")),
     ("Smooth Motion (driver frame generation)",
      "VERIFIED: it works in DirectX 11 games on RTX 50 cards. Not tried: its setting id isn't in NVIDIA's public "
      "list, so the app can't switch it and put it back safely, and invented in-between frames would make the "
@@ -81,12 +103,17 @@ NV_NOT_TRIED = [
     ("Vertical sync: Adaptive and Fast",
      "VERIFIED: Adaptive switches V-Sync on only above the refresh rate; you run about 130 FPS on 240 Hz screens, so "
      "it would never engage. V-Sync on with a 120 cap is tested instead." + _src("nv_cpl")),
+    ("Antialiasing gamma correction",
+     "VERIFIED: NVIDIA describes it as an OpenGL setting; iRacing uses DirectX 11." + _src("nv_cpl")),
+    ("Driver antialiasing Override mode",
+     "Override replaces iRacing's own MSAA rather than adding to it, so it can't beat it; Enhance, which adds to it, is "
+     "tested. NOT VERIFIED on your PC." + _src("npi_aa")),
     ("Texture filtering optimisations (trilinear, anisotropic sample and filter)",
      "Covered by Texture filtering quality, which is tested: the Control Panel only offers them below High quality. "
      "NOT VERIFIED from an NVIDIA document that High quality switches all three off." + _src("nv_cpl")),
     ("Shader cache size",
      "Only changes how often shaders are compiled after loading; a replay benchmark can't measure that. The Audit "
-     "tab checks the shader cache is on."),
+     "tab checks the shader cache is on. NOT VERIFIED that size matters for iRacing."),
     ("Preferred refresh rate",
      "Overrides the refresh rate a full-screen program asks for; iRacing runs borderless at the desktop rate, and the "
      "Audit tab checks every screen is at its maximum. NOT VERIFIED that it has no effect in borderless." + _src("nv_cpl")),
@@ -94,6 +121,60 @@ NV_NOT_TRIED = [
      "VERIFIED: an OpenGL setting (OGL_TRIPLE_BUFFER in NVIDIA's list); iRacing uses DirectX 11." + _src("nv_header")),
     ("CUDA, OpenGL, stereo, VR pre-rendered frames, background frame rate",
      "VERIFIED: they don't apply to iRacing in DirectX 11 on monitors." + _src("nv_cpl")),
+]
+
+
+FILE_KEYS = {"core": ("disable_worker_boost",), "app": ("carPreloadAll", "trackTexturePreload")}
+
+
+def ranges_from_comments(path) -> dict[str, int]:
+    """{key: highest value} from iRacing's own comments in the settings file, e.g.
+    "CarDetail=2 ; 0=low, 1=med, 2=high" gives 2. Keys without such a comment are left out."""
+    import re as _re
+    out = {}
+    try:
+        text = open(path, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return out
+    for line in text.splitlines():
+        m = _re.match(r"\s*([A-Za-z0-9_]+)\s*=\s*[^;]*;(.*)$", line)
+        if not m:
+            continue
+        vals = [int(v) for v in _re.findall(r"(?<![\w.])(\d+)\s*=", m.group(2))]
+        if len(vals) >= 2 and vals == sorted(vals) and vals[0] == 0:
+            out[m.group(1)] = max(vals[-1], out.get(m.group(1), 0))
+    return out
+
+
+# Everything else on the checklist, and why this unattended run doesn't switch it.
+OTHER_NOT_TRIED = [
+    ("Hardware-accelerated GPU scheduling (HAGS)", "Needs a restart to switch, so it can't be A/B tested while you're "
+     "away. On today (Audit). NOT VERIFIED which is better for iRacing: no source measured it."),
+    ("Multiplane overlay (MPO)", "Needs a restart to switch. iRacing says leave it on while G-SYNC is off (VERIFIED, "
+     "iRacing triple-screen article)." + _src("iracing_triples")),
+    ("Memory integrity / VBS", "Needs a restart, and it's a security feature. Off today (VERIFIED, Audit)."),
+    ("Timer resolution tools", "VERIFIED: since Windows 10 2004 the timer resolution is per process, so a tool can't "
+     "change iRacing's. Source: Microsoft timeBeginPeriod docs, "
+     "https://learn.microsoft.com/en-us/windows/win32/api/timeapi/nf-timeapi-timebeginperiod."),
+    ("Power throttling / efficiency mode", "Windows applies it to background programs, not the game in front. NOT "
+     "VERIFIED for helper apps (SimHub, Crew Chief): the background test measures their effect."),
+    ("CPU Sets, affinity, priority, Process Lasso", "VERIFIED: the 7800X3D has one CCD (AMD), so there are no slower "
+     "cores to steer away from. Easy Anti-Cheat restricting affinity is NOT VERIFIED."),
+    ("Defender exclusions", "A security change, so not made unattended. Defender's activity during a race shows in "
+     "the background test. NOT VERIFIED that an exclusion helps."),
+    ("Disabling Windows services", "Needs restarts; no source shows a gain on this PC class. NOT VERIFIED."),
+    ("GPU overclock vs stock", "The app can't switch your Afterburner profile safely while you're away. Manual A/B: "
+     "Measure my PC once with stock and once with your OC. NOT VERIFIED which is smoother."),
+    ("DPC and USB latency (wheelbase)", "Needs LatencyMon running during a session; the app can't run it. iRacing's "
+     "stutter article lists it (VERIFIED)." + _src("iracing_stutter")),
+    ("RAM / EXPO stability", "Speed is read (Audit). Stability needs a memory test such as TestMem5, which takes the "
+     "PC for an hour or more. NOT VERIFIED stable."),
+    ("BIOS: CPPC, C-states, PBO", "Windows can't read them, so the app can't check them. Listed for you; no source "
+     "shows C-states off helps on a 7800X3D (NOT VERIFIED)."),
+    ("NVIDIA colour: RGB full range, bpc", "Set per screen in the NVIDIA Control Panel; the app can't read it yet. "
+     "NOT VERIFIED on your screens."),
+    ("iRacing sharpening", "Frame times can't judge it: it's a look, not smoothness. Shown in Audit for an eye check. "
+     "NOT VERIFIED which looks better to you."),
 ]
 
 
@@ -128,6 +209,8 @@ class Candidate:
     ini: dict = field(default_factory=dict)           # iRacing renderer ini changes
     nv: dict = field(default_factory=dict)            # {(scope, setting id): value}
     power_plan: str | None = None                     # GUID to switch to
+    files: dict = field(default_factory=dict)         # other iRacing files: {"core" | "app": {key: value}}
+    win: dict = field(default_factory=dict)           # Windows: {winswitch key: value}
     sources: tuple = ()
 
 
@@ -139,7 +222,8 @@ def _int(flat: dict, key: str):
 
 
 def candidates(flat: dict, nv_now: dict | None, nv_problem: str | None, other_plan: tuple[str, str] | None,
-               refresh: int | None = 240) -> tuple[list[Candidate], list[dict]]:
+               refresh: int | None = 240, maxes: dict | None = None, other: dict | None = None,
+               win_now: dict | None = None, scheme: str | None = None) -> tuple[list[Candidate], list[dict]]:
     """(candidates, skipped). flat: race graphics {lowercase key: value}. nv_now: {setting id: value in effect for
     iRacing} or None. other_plan: (guid, name) of the power plan to compare with, or None."""
     out: list[Candidate] = []
@@ -172,14 +256,35 @@ def candidates(flat: dict, nv_now: dict | None, nv_problem: str | None, other_pl
     if sq is not None and sq < 3:
         out.append(Candidate("shaders", "iRacing", "quality", f"Shader quality {sq} to {sq + 1}",
                              "Better lighting and materials.", ini={"ShaderQuality": str(sq + 1)}))
-    smt = _int(flat, "ShadowMapType")
-    if smt is not None and smt < 3:
-        out.append(Candidate("shadows", "iRacing", "quality", "Full shadows (track, cars and objects)",
-                             "Shadows on track objects as well.", ini={"ShadowMapType": "3"}))
+    # ShadowMapType's range comes from iRacing's own comment in your file ("0=off, 1=on"): on 5 Dec the app wrote 3,
+    # which iRacing reset to 1 at its next start, so that test measured nothing.
+    smt, smt_max = _int(flat, "ShadowMapType"), {k.lower(): v for k, v in (maxes or {}).items()}.get("shadowmaptype")
+    if smt is not None and smt_max is not None and smt < smt_max:
+        out.append(Candidate("shadows", "iRacing", "quality", "Shadow maps on",
+                             "Shadows on track objects as well.", ini={"ShadowMapType": str(smt_max)},
+                             sources=("ir_ini",)))
     mc = _int(flat, "MaxCarsToDraw")
     if mc is not None and mc < CARS_UP_TO:
         out.append(Candidate("cars", "iRacing", "quality", f"Cars drawn {mc} to {CARS_UP_TO}",
                              "Every car in the field drawn, none popping in.", ini={"MaxCarsToDraw": str(CARS_UP_TO)}))
+    maxes = {k.lower(): v for k, v in (maxes or {}).items()}
+    for gid, lab, why, keys in QUALITY_GROUPS:
+        up = {k: str(maxes[k.lower()]) for k in keys
+              if k.lower() in maxes and _int(flat, k) is not None and _int(flat, k) < maxes[k.lower()]}
+        if up:
+            out.append(Candidate(gid, "iRacing", "quality", lab, why, ini=up, sources=("ir_ini",)))
+    # --- iRacing engine files
+    core = {k.lower(): v for k, v in ((other or {}).get("core") or {}).items()}
+    if str(core.get("disable_worker_boost", "")).strip() == "1":
+        out.append(Candidate("workerboost", "iRacing", "system", "core.ini: worker-thread priority boost back on",
+                             "disable_worker_boost=1 is set in core.ini, origin unknown and undocumented; this "
+                             "tests the default.", files={"core": {"disable_worker_boost": "0"}}))
+    app = {k.lower(): v for k, v in ((other or {}).get("app") or {}).items()}
+    pre = {k: "1" for k in ("carPreloadAll", "trackTexturePreload") if str(app.get(k.lower(), "1")).strip() == "0"}
+    if pre:
+        out.append(Candidate("preload", "iRacing", "system", "app.ini: preload car and track textures",
+                             "Loads textures at session start instead of while driving. Community claim only.",
+                             files={"app": pre}, sources=("comm_7800x3d",)))
     # --- NVIDIA driver (iRacing's profile)
     if nv_problem:
         skipped.append({"item": "NVIDIA driver settings", "why": nv_problem})
@@ -219,7 +324,47 @@ def candidates(flat: dict, nv_now: dict | None, nv_problem: str | None, other_pl
                                  "Lets the driver spread its work over more CPU cores. Whether it changes DirectX 11 "
                                  "here is NOT VERIFIED; the measurement decides.",
                                  nv={("app", nvdrs.THREAD_CONTROL): 1}, sources=("nv_header", "nv_cpl")))
+        if nv_now.get("rbar") is not None and nv_now.get("rbar") != 1:
+            out.append(Candidate("rbar", "NVIDIA", "system", "Resizable BAR forced on for iRacing (driver profile)",
+                                 "Lets the CPU reach all of the card's memory at once. NVIDIA turns it on only for "
+                                 "games on its own list; iRacing isn't on it on your PC (read from the driver). The "
+                                 "setting ids aren't in NVIDIA's public list (NOT VERIFIED); the measurement decides.",
+                                 nv={("app", nvdrs.RBAR_FEATURE): 1, ("app", nvdrs.RBAR_OPTIONS): 1},
+                                 sources=("npi_rebar",)))
+        # driver anti-aliasing on top of iRacing's MSAA: measured, and kept only if it measurably changed the GPU's work
+        if aa == 1 and samples:
+            drv = [("fxaa", "FXAA (driver) on top of MSAA", "Post-process edge smoothing.", {nvdrs.FXAA_ENABLE: 1}),
+                   ("trms", "Transparency multisampling (driver)", "Smoother edges on fences, trees and grass.",
+                    {nvdrs.AA_TR_MULTISAMPLE: 4}),
+                   ("trss", "Transparency supersampling 2x (driver)", "Smoother edges on fences, trees and grass.",
+                    {nvdrs.AA_TR_SUPERSAMPLE: 0x14}),
+                   ("enhance", "Driver AA: enhance iRacing's MSAA to 8xQ", "More edge samples than iRacing offers.",
+                    {nvdrs.AA_MODE_SELECTOR: 2, nvdrs.AA_MODE_METHOD: 0x25})]
+            for i, lab, why, vals in drv:
+                out.append(Candidate(i, "NVIDIA", "drv_quality", lab, why,
+                                     nv={("app", k): v for k, v in vals.items()}, sources=("npi_aa", "nv_cpl")))
+            if not nv_now.get(nvdrs.MFAA):
+                out.append(Candidate("mfaa", "NVIDIA", "quality", f"MFAA with iRacing's MSAA {samples}x",
+                                     "NVIDIA: MFAA looks like the next MSAA level up for about the cost of the one you "
+                                     "have.", nv={("app", nvdrs.MFAA): 1}, sources=("nv_mfaa", "nv_header")))
+        # latency: Reflex (iRacing) and Low Latency Mode (driver), on and off
+        rfx = _int(flat, "NvReflexMode")
+        if rfx is not None:
+            names = {0: "Reflex off", 1: "Reflex on", 2: "Reflex on + boost"}
+            ult = {("app", nvdrs.LOW_LATENCY_MODE): 2, ("app", nvdrs.PRERENDERLIMIT): 1}
+            lat = [(f"rfx{m}", names[m], {"NvReflexMode": str(m)}, {}) for m in (2, 1, 0) if m != rfx]
+            lat += [("llm_on", "Reflex off, Low Latency Mode On", {"NvReflexMode": "0"},
+                     {("app", nvdrs.PRERENDERLIMIT): 1}),
+                    ("llm_ultra", "Reflex off, Low Latency Mode Ultra", {"NvReflexMode": "0"}, ult)]
+            if rfx:
+                lat.append(("rfx_ultra", f"{names[rfx]} plus Low Latency Mode Ultra", {}, ult))
+            for i, lab, ini, nv in lat:
+                out.append(Candidate(i, "NVIDIA" if nv else "iRacing", "latency", lab,
+                                     "Lower delay from the sim to the screen.", ini=ini, nv=nv,
+                                     sources=("ir_reflex", "ir_reflex_notes", "nv_reflex")
+                                     + (("g3d_llm",) if nvdrs.LOW_LATENCY_MODE in {k[1] for k in nv} else ())))
         skipped += [{"item": n, "why": w} for n, w in NV_NOT_TRIED]
+    skipped += [{"item": n, "why": w} for n, w in OTHER_NOT_TRIED]
     # --- frame pacing (one at most)
     if _int(flat, "LimitFrameRate") == 1:
         skipped.append({"item": "Frame cap", "why": f"Already capped at {_int(flat, 'DesiredFPSLimit')} FPS."})
@@ -246,6 +391,17 @@ def candidates(flat: dict, nv_now: dict | None, nv_problem: str | None, other_pl
                                  ("app", nvdrs.VSYNCMODE): nvdrs.VSYNC_FORCE_ON},
                              sources=("bb_gsync", "iracing_triples", "l1t_50series", "dn_g6")))
     # --- Windows
+    from . import winswitch
+    win_now = win_now or {}
+    if win_now.get("gamemode") not in (None, 0):
+        out.append(Candidate("gamemode", "Windows", "system", "Game Mode off",
+                             "Game Mode is on today. This checks it really helps here; kept off only if smoother.",
+                             win={winswitch.GAME_MODE: 0}))
+    if scheme and win_now.get("parking") is not None and win_now["parking"] < 100:
+        out.append(Candidate("parking", "Windows", "system", "Core parking off (all cores kept awake)",
+                             "Stops Windows parking CPU cores between frames.",
+                             win={("pcfg", scheme, winswitch.SUB_PROCESSOR, winswitch.CPMINCORES): 100},
+                             sources=("ms_parking",)))
     if other_plan:
         out.append(Candidate("powerplan", "Windows", "system", f"Power plan: {other_plan[1]}",
                              "CPU boost behaviour.", power_plan=other_plan[0], sources=("iracing_stutter",)))
@@ -289,6 +445,37 @@ def judge(comparisons: list[dict], cands: list[Candidate], bar: float, present_m
                            if ok else
                            f"{cd.label}: not kept. " + ("It measured less smooth" if v in ("worse", "mixed") else
                                                        f"Its 1% low falls under the {bar:.0f} FPS bar") + f" ({nums}).")
+        elif cd.kind == "drv_quality":
+            g_a, g_b = _m(c, "gpu_busy_p50_ms", "a"), _m(c, "gpu_busy_p50_ms", "b")
+            row["gpu"] = [g_a, g_b]
+            effect = None if None in (g_a, g_b) or not g_a else abs(g_b - g_a) / g_a * 100 >= GPU_EFFECT_PCT
+            if effect is None:
+                row["verified"] = "NOT VERIFIED"
+                row["line"] = (f"{cd.label}: not kept. GPU time wasn't recorded, so whether the driver applied it in "
+                               f"iRacing can't be told ({nums}).")
+            elif not effect:
+                row["line"] = (f"{cd.label}: not kept. GPU time per frame stayed {g_a:.2f} to {g_b:.2f} ms, so the "
+                               f"driver didn't apply it in iRacing ({nums}).")
+            else:
+                ok = v in ("same", "better") and low_b >= bar
+                row["keep"] = ok
+                row["verified"] = "VERIFIED (it took effect and smoothness, measured) / NOT VERIFIED (how it looks)"
+                row["line"] = (f"{cd.label}: " + ("kept. " if ok else "not kept, less smooth. ") +
+                               f"It took effect (GPU time {g_a:.2f} to {g_b:.2f} ms); {nums}.")
+        elif cd.kind == "latency":
+            la, lb = _m(c, "display_latency_p50_ms", "a"), _m(c, "display_latency_p50_ms", "b")
+            lres = ((c.get("metrics") or {}).get("display_latency_p50_ms") or {}).get("result")
+            row["latency"] = [la, lb]
+            if None in (la, lb):
+                row["verified"] = "NOT VERIFIED"
+                row["line"] = f"{cd.label}: not kept. Latency wasn't recorded ({nums})."
+            else:
+                ok = v in ("same", "better") and low_b >= bar and lres == "better"
+                row["keep"] = ok
+                lt = f"latency {la:.1f} to {lb:.1f} ms"
+                row["line"] = (f"{cd.label}: kept, lower delay with no loss of smoothness ({lt}; {nums})." if ok else
+                               f"{cd.label}: not kept, " + ("less smooth" if v in ("worse", "mixed") or low_b < bar
+                                                           else "no measurable gain") + f" ({lt}; {nums}).")
         elif cd.kind == "gsync":
             pm = (present_modes or {}).get(cd.label) or {}
             flips = pm.get("kind") == "independent"
@@ -304,14 +491,16 @@ def judge(comparisons: list[dict], cands: list[Candidate], bar: float, present_m
             row["line"] = (f"{cd.label}: kept, it measured smoother ({nums})." if row["keep"] else
                            f"{cd.label}: not kept, no measurable gain ({nums}). Left as it was.")
         rows.append(row)
-    # at most one way of pacing frames: the smoothest of the kept ones
-    syncs = [r for r in rows if r["kind"] == "sync" and r["keep"]]
-    if len(syncs) > 1:
-        best = min(syncs, key=lambda r: r["p99"][1] or 1e9)
-        for r in syncs:
-            if r is not best:
-                r["keep"] = False
-                r["line"] += f" Dropped for {best['label']}, which measured smoother."
+    # at most one way of pacing frames (the smoothest) and one latency setup (the quickest)
+    for kind, key, word in (("sync", lambda r: r["p99"][1] or 1e9, "smoother"),
+                            ("latency", lambda r: (r.get("latency") or [0, 1e9])[1] or 1e9, "quicker")):
+        kept = [r for r in rows if r["kind"] == kind and r["keep"]]
+        if len(kept) > 1:
+            best = min(kept, key=key)
+            for r in kept:
+                if r is not best:
+                    r["keep"] = False
+                    r["line"] += f" Dropped for {best['label']}, which measured {word}."
     return rows
 
 
@@ -324,6 +513,9 @@ def combined(cands: list[Candidate], rows: list[dict]) -> Candidate | None:
     for c in sel:
         out.ini.update(c.ini)
         out.nv.update(c.nv)
+        out.win.update(c.win)
+        for fk, vals in c.files.items():
+            out.files.setdefault(fk, {}).update(vals)
         out.power_plan = c.power_plan or out.power_plan
     return out
 
