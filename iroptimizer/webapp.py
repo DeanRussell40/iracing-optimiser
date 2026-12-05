@@ -108,6 +108,8 @@ class Api:
             presentmon.ensure_cached()  # a copy outside the temp folder, in case that folder disappears
         except Exception:
             pass
+        if sys.platform == "win32" and race_monitor is None:
+            threading.Thread(target=self._clean_recorders, daemon=True).start()
         try:
             from . import winsys
             self._resumed = winsys.resume_leftovers(self._out_dir)
@@ -1308,6 +1310,16 @@ class Api:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
+    def _clean_recorders(self) -> None:
+        try:
+            from . import presentmon
+            r = presentmon.clean_leftovers()
+            if r["processes"] or r["sessions"]:
+                applog.get().info("closed %d leftover PresentMon(s) and %d trace session(s)",
+                                  r["processes"], r["sessions"])
+        except Exception:
+            applog.get().exception("recorder cleanup failed")
+
     def shutdown(self) -> None:
         """The window has closed: stop the race monitor and any PresentMon still running, so nothing is left
         recording in the background and Windows can delete the app's temp folder."""
@@ -1316,6 +1328,7 @@ class Api:
             if stop is not None:
                 stop.set()
             self._race.stop()
+            self._race.join(12)   # lets the recorder close its PresentMon trace session properly
         except Exception:
             pass
         try:

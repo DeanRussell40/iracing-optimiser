@@ -18,6 +18,7 @@ import gzip
 import math
 import os
 import re
+from typing import Callable
 import subprocess
 import sys
 import time
@@ -182,6 +183,10 @@ class Capture:
                 if "4201" in low or "already exists" in low:
                     self.error = ("a PresentMon trace session from an earlier run is still active. Restart the PC, "
                                   "or run 'logman stop iRacingOptimizer -ets' in an administrator Command Prompt")
+                elif "1450" in low:
+                    self.error = ("Windows has no free trace sessions left (error 1450), usually because recorders "
+                                  "from earlier runs are still open. Close and reopen the app, which clears them; "
+                                  "if it happens again, restart the PC")
                 elif "denied" in low:
                     self.error = "permiso"
                 else:
@@ -459,3 +464,57 @@ def analyze(frames: list[tuple], telemetry: list[dict] | None = None, cap: float
         "bound_pct": {k: 100 * v / n_b for k, v in bound.items()} if n_b else None,
         "aligned": bool(tele),
     }
+
+
+# ---------------------------------------------------------------------------- leftovers
+
+_SESSION_RE = re.compile(r"^(" + re.escape(SESSION) + r"_(\d+)_\d+_\d+)\b", re.M)
+
+
+def stale_sessions(logman_out: str, alive: Callable[[int], bool]) -> list[str]:
+    """Names of this app's trace sessions whose app copy (the pid in the name) is no longer running."""
+    return [m.group(1) for m in _SESSION_RE.finditer(logman_out or "") if not alive(int(m.group(2)))]
+
+
+def clean_leftovers(run: Callable | None = None, procs: Callable | None = None) -> dict:
+    """Ends recorders an earlier copy of this app left behind: PresentMon processes whose parent app is gone, and
+    trace sessions named after an app copy that is no longer running. Windows allows only a few trace sessions, and
+    leftovers made PresentMon fail with error 1450 (5 Dec). Returns {"processes": n, "sessions": n}."""
+    import psutil
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    run = run or (lambda args: subprocess.run(args, capture_output=True, text=True, timeout=15,  # noqa: S603
+                                              creationflags=flags).stdout)  # nosec B603
+    me = os.getpid()
+    n_proc = 0
+    for p in (procs or (lambda: psutil.process_iter(["name", "ppid"])))():
+        try:
+            if not (p.info.get("name") or "").lower().startswith("presentmon"):
+                continue
+            ppid = p.info.get("ppid")
+            if ppid == me or (ppid and psutil.pid_exists(ppid) and _is_app(ppid)):
+                continue   # still owned by a running copy of this app
+            p.kill()
+            n_proc += 1
+        except Exception:
+            pass
+    n_sess = 0
+    logman = system_exe("logman.exe") or "logman"
+    try:
+        out = run([logman, "query", "-ets"])
+    except Exception:
+        out = ""
+    for name in stale_sessions(out, lambda pid: pid == me or (psutil.pid_exists(pid) and _is_app(pid))):
+        try:
+            run([logman, "stop", name, "-ets"])
+            n_sess += 1
+        except Exception:
+            pass
+    return {"processes": n_proc, "sessions": n_sess}
+
+
+def _is_app(pid: int) -> bool:
+    import psutil
+    try:
+        return "iracingoptimizer" in (psutil.Process(pid).name() or "").lower()
+    except Exception:
+        return False
