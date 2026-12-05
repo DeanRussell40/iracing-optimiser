@@ -49,6 +49,16 @@ def pick_other(found: dict[str, str], active: str) -> str | None:
     return next((g for g in found if g != active), None)
 
 
+def pick_for_tune(found: dict[str, str], active: str) -> str | None:
+    """Make it better: when a third-party plan (Paragon, Bitsum...) is active, compare with Windows' Ultimate
+    Performance; otherwise as pick_other."""
+    if "ultimate performance" not in (found.get(active) or "").lower():
+        ult = next((g for g, n in found.items() if n.strip().lower() == "ultimate performance" and g != active), None)
+        if ult:
+            return ult
+    return pick_other(found, active)
+
+
 class Switcher:
     def __init__(self, state_dir: Path, run: Callable = _powercfg):
         self.state = Path(state_dir) / STATE

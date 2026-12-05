@@ -61,7 +61,13 @@ def flat(text=INI):
 def test_candidates_only_raise_and_say_what_they_skip():
     c, sk = tuneall.candidates(flat(), {}, None, ("guid-b", "Balanced"), 240)
     ids = [x.id for x in c]
-    assert ids == ["msaa", "shaders", "shadows", "cars", "texq", "pstate", "cap120", "gsync", "powerplan"]
+    assert ids == ["msaa", "shaders", "shadows", "cars", "lodclamp", "texq", "pstate", "threaded", "cap120", "drvcap",
+                   "vsync120", "gsync", "powerplan"]
+    assert next(x for x in c if x.id == "vsync120").nv == {("app", nvdrs.VSYNCMODE): nvdrs.VSYNC_FORCE_ON}
+    assert {s["item"] for s in sk} >= {"FXAA (driver)", "Smooth Motion (driver frame generation)",
+                                       "DSR and DLDSR (driver supersampling)", "Low latency mode and maximum "
+                                       "pre-rendered frames"}
+    assert all(s["why"].startswith(("VERIFIED", "NOT VERIFIED", "Covered", "Only", "Overrides")) for s in sk)
     assert c[0].ini == {"MSAASamples": "8"} and next(x for x in c if x.id == "gsync").ini["DesiredFPSLimit"] == "237"
     assert "af" not in ids  # iRacing already at 16x
     c2, sk2 = tuneall.candidates(flat().copy() | {"msaasamples": "8"}, {}, "NVAPI missing", None, None)
@@ -79,7 +85,8 @@ def test_judge_keeps_quality_only_when_smooth_and_system_only_when_better():
     L = {x.id: x.label for x in c}
     comps = [_cmp(L["msaa"], "same", 100, 99), _cmp(L["shaders"], "worse", 100, 90),
              _cmp(L["shadows"], "same", 100, 90), _cmp(L["cars"], "better", 100, 104),
-             _cmp(L["texq"], "same"), _cmp(L["pstate"], "same"), _cmp(L["cap120"], "better", pb=8.0),
+             _cmp(L["texq"], "same"), _cmp(L["lodclamp"], "same"), _cmp(L["pstate"], "same"),
+             _cmp(L["threaded"], "same"), _cmp(L["drvcap"], "same"), _cmp(L["vsync120"], "better", pb=9.5), _cmp(L["cap120"], "better", pb=8.0),
              _cmp(L["gsync"], "better", pb=7.0), _cmp(L["powerplan"], "better", pb=9.0)]
     rows = {r["id"]: r for r in tuneall.judge(comps, c, 96, {L["gsync"]: {"kind": "composed_flip",
                                                                            "dominant": "Composed: Flip"}})}
@@ -140,7 +147,7 @@ def test_make_it_better_runs_keeps_what_measures_and_puts_the_rest_back(tmp_path
     out = json.loads((tmp_path / "tune_all.json").read_text(encoding="utf-8"))
     rows = {x["id"]: x for x in out["rows"]}
     # identical fake frames everywhere: quality changes measure "same" and are kept, nothing else is
-    assert {k for k, x in rows.items() if x["keep"]} == {"msaa", "shaders", "shadows", "cars", "texq"}
+    assert {k for k, x in rows.items() if x["keep"]} == {"msaa", "shaders", "shadows", "cars", "texq", "lodclamp"}
     assert out["combined"]["verdict"] == "same" and out["kept"]
     txt = f.read_text(encoding="utf-8")
     assert "MSAASamples=8" in txt and "ShaderQuality=3" in txt and "MaxCarsToDraw=28" in txt
@@ -218,5 +225,34 @@ def test_failed_switch_is_reported_not_measured_and_not_kept(tmp_path, drs):
     j = wait_done(api, timeout=120)
     assert j["state"] == "done", j["logs"][-6:]
     rows = {x["id"]: x for x in json.loads((tmp_path / "tune_all.json").read_text(encoding="utf-8"))["rows"]}
-    assert not rows["texq"]["keep"] and rows["texq"]["verified"] == "NOT VERIFIED"
-    assert ("app", nvdrs.QUALITY_ENHANCEMENTS) not in FakeDrs.store and not (tmp_path / nvdrs.JOURNAL).exists()
+    assert not rows["lodclamp"]["keep"] and rows["lodclamp"]["verified"] == "NOT VERIFIED"
+    assert rows["texq"]["keep"]
+    assert ("app", nvdrs.NO_NEG_LODBIAS) not in FakeDrs.store and not (tmp_path / nvdrs.JOURNAL).exists()
+
+
+def test_earlier_results_are_not_measured_again_except_msaa():
+    c, _ = tuneall.candidates(flat(), {}, None, ("guid-b", "Balanced"), 240)
+    L = {x.id: x.label for x in c}
+    prev = {"t": "2026-12-05T15:12:58", "rows": [
+        {"label": L["gsync"], "keep": False, "verdict": "worse", "verified": "VERIFIED (numbers)", "line": "G worse"},
+        {"label": L["msaa"], "keep": False, "verdict": "worse", "verified": "VERIFIED (smoothness)", "line": "M"},
+        {"label": L["cars"], "keep": True, "verdict": "same", "verified": "VERIFIED", "line": "kept"},
+        {"label": L["pstate"], "keep": False, "verdict": None, "verified": "NOT VERIFIED", "line": "not measured"}]}
+    left, sk = tuneall.drop_measured(c, prev)
+    ids = [x.id for x in left]
+    assert "gsync" not in ids and {"msaa", "cars", "pstate"} <= set(ids)
+    assert sk[0]["why"].startswith("VERIFIED: measured on your PC on 2026-12-05")
+
+
+def test_power_plan_compares_a_third_party_plan_with_ultimate():
+    from iroptimizer import powerplan
+    found = {"p": "Paragon Core Power Plan", "u": "Ultimate Performance", powerplan.BALANCED: "Balanced"}
+    assert powerplan.pick_for_tune(found, "p") == "u"
+    assert powerplan.pick_for_tune(found, "u") == powerplan.BALANCED
+
+
+def test_driver_ambient_occlusion_only_where_nvidia_supports_it():
+    c, sk = tuneall.candidates(flat(), {"ao_supported": 1}, None, None, 240)
+    assert next(x for x in c if x.id == "ao").nv == {("app", nvdrs.AO_MODE): 2}
+    c, sk = tuneall.candidates(flat(), {"ao_supported": 0}, None, None, 240)
+    assert "ao" not in [x.id for x in c] and any(s["item"].startswith("Ambient") for s in sk)
