@@ -1309,17 +1309,40 @@ class Api:
             return {"ok": False, "error": str(e)}
 
     # ------------------------------------------------------------------ updates
-    def _check_update(self) -> None:
+    UPDATE_EVERY_S = 20 * 60   # while the app is open, look for a newer build this often
+
+    def _check_update(self, first: bool = True) -> None:
+        if self._update.get("state") in ("installing", "done"):
+            return
         up = self._updater
         if up is None:
             from . import selfupdate as up
-        up.cleanup()
+        if first:
+            up.cleanup()
         r = up.check()
+        if self._update.get("state") in ("installing", "done"):
+            return
+        if not first and r.get("error") and self._update.get("available"):
+            return   # a failed re-check keeps the update already found
         r["state"] = "ready" if r.get("available") else "current"
         self._update = r
 
+    def _update_loop(self, stop: threading.Event) -> None:
+        """Checks at start, then every UPDATE_EVERY_S while the app is open. It only shows the Update bar:
+        nothing is installed or restarted unless the user presses Update, which is refused during a test."""
+        first = True
+        while True:
+            try:
+                self._check_update(first)
+            except Exception:
+                applog.get().exception("update check failed")
+            first = False
+            if stop.wait(self.UPDATE_EVERY_S):
+                return
+
     def start_update_check(self) -> None:
-        threading.Thread(target=self._check_update, daemon=True).start()
+        self._update_stop = threading.Event()
+        threading.Thread(target=self._update_loop, args=(self._update_stop,), daemon=True).start()
 
     def update_status(self) -> dict:
         u = self._update

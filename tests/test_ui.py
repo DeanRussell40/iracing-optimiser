@@ -540,3 +540,35 @@ def test_settings_changed_warning_names_what_changed(tmp_path):
     assert "Motion blur in driving cameras: 1 to 0" in f["detail"]
     assert "Window" not in f["detail"] and "Other:" not in f["detail"], f["detail"]
     assert [x["key"] for x in config_reader.settings_diff(old, snap)] == ["MotionBlurDrivingCams", "MSAASamples"]
+
+
+def test_update_found_while_open(tmp_path):
+    """A build published while the app is open shows the Update bar without a restart; a failed re-check keeps
+    an update already found; nothing is installed on its own."""
+    class Up:
+        installed, answers = [], [{"available": False}, {"available": True, "sha": "d" * 64}, {"error": "offline"}]
+        def cleanup(self): pass
+        def check(self): return self.answers.pop(0)
+        def install(self, sha, progress=None): self.installed.append(sha)
+    up = Up()
+    api = make_api(tmp_path, updater=up)
+    api._check_update()
+    assert not api.update_status()["available"]
+    api._check_update(first=False)
+    assert api.update_status()["available"]
+    api._check_update(first=False)
+    assert api.update_status()["available"] and up.installed == []
+
+
+def test_update_loop_rechecks(tmp_path):
+    import threading, time
+    calls = []
+    class Up:
+        def cleanup(self): pass
+        def check(self): calls.append(1); return {"available": False}
+    api = make_api(tmp_path, updater=Up())
+    api.UPDATE_EVERY_S = 0.05
+    api.start_update_check()
+    time.sleep(0.4)
+    api._update_stop.set()
+    assert len(calls) >= 3
