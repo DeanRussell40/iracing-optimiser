@@ -28,11 +28,16 @@ ANISO_MODE_SELECTOR = 0x10D2BB16      # 0 the app decides, 1 user defined
 ANISO_MODE_LEVEL = 0x101E61A9         # 16 = 16x
 VSYNC_FORCE_ON, VSYNC_APP = 0x47814940, 0x60925292
 TEXQ_HIGH = 0xFFFFFFF6
+THREAD_CONTROL = 0x20C1221E           # "Threaded optimization": 0 auto (default), 1 on, 2 off
+AO_MODE = 0x00667329                  # "Ambient Occlusion": 0 off, 1 low, 2 medium, 3 high
+AO_MODE_ACTIVE = 0x00664339           # "NVIDIA Predefined Ambient Occlusion Usage": 1 = the driver supports AO here
 
 NAMES = {VRR_MODE: "G-SYNC mode (global)", VRR_APP_OVERRIDE: "G-SYNC for iRacing", VSYNCMODE: "Vertical sync",
          FRL_FPS: "Max frame rate", PREFERRED_PSTATE: "Power management mode",
          QUALITY_ENHANCEMENTS: "Texture filtering quality", NO_NEG_LODBIAS: "Texture filtering negative LOD bias",
-         ANISO_MODE_SELECTOR: "Anisotropic filtering mode", ANISO_MODE_LEVEL: "Anisotropic filtering"}
+         ANISO_MODE_SELECTOR: "Anisotropic filtering mode", ANISO_MODE_LEVEL: "Anisotropic filtering",
+         THREAD_CONTROL: "Threaded optimization", AO_MODE: "Ambient occlusion",
+         AO_MODE_ACTIVE: "NVIDIA predefined ambient occlusion usage"}
 
 _IDS = {"Initialize": 0x0150E828, "CreateSession": 0x0694D52E, "LoadSettings": 0x375DBD6B,
         "GetBaseProfile": 0xDA8466A0, "FindApplicationByName": 0xEEE566B2, "FindProfileByName": 0x7E4A9A0B,
@@ -204,6 +209,15 @@ class DrsSwitch:
         b = self._factory()
         try:
             return b.get(scope, sid)
+        finally:
+            b.close()
+
+    def effective(self, scope: str, sid: int):
+        """The value in effect, whether set in this profile, inherited or NVIDIA's own (None if unreadable)."""
+        b = self._factory()
+        try:
+            rd = getattr(b, "read", None)
+            return rd(scope, sid) if rd else b.get(scope, sid)
         finally:
             b.close()
 

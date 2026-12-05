@@ -959,16 +959,21 @@ class Api:
         nv_problem = drs.available()
         nv_now = {}
         if not nv_problem:
-            for sid in (nvdrs.QUALITY_ENHANCEMENTS, nvdrs.NO_NEG_LODBIAS, nvdrs.PREFERRED_PSTATE):
+            for sid in (nvdrs.QUALITY_ENHANCEMENTS, nvdrs.NO_NEG_LODBIAS, nvdrs.PREFERRED_PSTATE,
+                        nvdrs.THREAD_CONTROL, nvdrs.AO_MODE):
                 try:
                     nv_now[sid] = drs.current("app", sid)
                 except Exception:
                     pass
+            try:
+                nv_now["ao_supported"] = drs.effective("app", nvdrs.AO_MODE_ACTIVE)
+            except Exception:
+                pass
         kw = {"run": self._powercfg} if self._powercfg else {}
         other, plan_sw, active = None, None, None
         try:
             found, active = powerplan.plans(**kw)
-            o = powerplan.pick_other(found, active) if active else None
+            o = powerplan.pick_for_tune(found, active) if active else None
             if o:
                 other, plan_sw = (o, found[o]), powerplan.Switcher(self._out_dir, **kw)
         except Exception:
@@ -979,6 +984,12 @@ class Api:
         except Exception:
             refresh = None
         cands, skipped = tuneall.candidates(flat, nv_now, nv_problem, other, refresh)
+        try:
+            prev = json.loads((self._out_dir / "tune_all.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            prev = None
+        cands, done = tuneall.drop_measured(cands, prev)
+        skipped = done + skipped
         for key in {k for c in cands for k in c.ini}:
             if cfgi.renderer.get(key) is None:
                 cands = [c for c in cands if key not in c.ini]
@@ -1019,12 +1030,12 @@ class Api:
             return f
         variants = [bench.Variant("Your settings", settle_runs=1, apply=to(None))] + [
             bench.Variant(c.label, settle_runs=1, apply=to(c), description=c.why) for c in cands]
-        cfg = dataclasses.replace(cfg, seconds=min(cfg.seconds, 45.0), runs=4, warmup_runs=0, per_load=2)
+        cfg = dataclasses.replace(cfg, seconds=min(cfg.seconds, 60.0), runs=6, warmup_runs=0, per_load=3)
         pref = float(self._settings().get("min_fps") or 120)
         job.tune = {"cands": cands, "skipped": skipped, "to": to, "sw": sw, "drs": drs, "plan_sw": plan_sw,
                     "active": active, "bar": tuneall.SMOOTH_SHARE * pref, "driver_box": driver_box, "sim": sim,
                     "failed": failed}
-        job.eta_extra_s = 6 * (cfg.seconds + cfg.settle_s + 2) + 4 * (90 + cfg.seconds)  # the final check
+        job.eta_extra_s = 12 * (cfg.seconds + cfg.settle_s + 2) + 4 * (90 + cfg.seconds + cfg.settle_s)  # final check
         job.cleanup = lambda: self._tuneall_cleanup(job)
         job.title = f"Make it better: {len(cands)} changes across iRacing, NVIDIA and Windows"
         self._log(job, "Trying: " + "; ".join(c.label for c in cands))

@@ -36,7 +36,81 @@ SOURCES = {
     "iracing_fsr": ("iRacing support: Understanding Resolution Scaling (FSR renders below native)",
                     "https://support.iracing.com/support/solutions/articles/31000167510-understanding-resolution-scaling"),
     "dn_g6": ("DisplayNinja: Odyssey G6 G65B review", "https://www.displayninja.com/samsung-s32bg65-review/"),
+    "nv_cpl": ("NVIDIA Control Panel help: Manage 3D Settings (reference)",
+               "https://www.nvidia.com/content/Control-Panel-Help/vLatest/en-gb/mergedProjects/nv3dENG/"
+               "Manage_3D_Settings_(reference).htm"),
+    "nv_reflex": ("NVIDIA: Introducing NVIDIA Reflex (Low Latency Mode is the fallback for games without Reflex)",
+                  "https://www.nvidia.com/en-us/geforce/news/reflex-low-latency-platform/"),
+    "nv_smooth": ("NVIDIA: NVIDIA App update adds Smooth Motion (driver frame generation, DirectX 11/12)",
+                  "https://www.nvidia.com/en-us/geforce/news/nvidia-app-update-dlss-overrides-and-more/"),
 }
+
+RETEST = ("msaa",)  # measured close to the bar on 5 Dec: measured again, with longer runs
+
+
+def _src(key: str) -> str:
+    return " Source: " + SOURCES[key][0] + ", " + SOURCES[key][1] + "."
+
+
+# Every other NVIDIA 3D setting, and why the test doesn't switch it.
+NV_NOT_TRIED = [
+    ("Antialiasing mode, setting, transparency and gamma correction (driver)",
+     "NOT VERIFIED that the driver can force anti-aliasing into iRacing's DirectX 11 renderer. NVIDIA calls "
+     "application-controlled the preferred setting for programs with their own anti-aliasing, and iRacing has MSAA, "
+     "which is tested instead." + _src("nv_cpl")),
+    ("FXAA (driver)",
+     "VERIFIED: NVIDIA aims FXAA at programs without hardware anti-aliasing; iRacing has MSAA. It filters the whole "
+     "image, mirrors and text included." + _src("nv_cpl")),
+    ("Low latency mode and maximum pre-rendered frames",
+     "VERIFIED: iRacing's own NVIDIA Reflex is on (read from your settings 4 Dec), and NVIDIA offers Low Latency Mode "
+     "as the fallback for games without Reflex." + _src("nv_reflex")),
+    ("Smooth Motion (driver frame generation)",
+     "VERIFIED: it works in DirectX 11 games on RTX 50 cards. Not tried: its setting id isn't in NVIDIA's public "
+     "list, so the app can't switch it and put it back safely, and invented in-between frames would make the "
+     "smoothness numbers meaningless. It also adds input lag. How it looks in iRacing is NOT VERIFIED."
+     + _src("nv_smooth")),
+    ("DSR and DLDSR (driver supersampling)",
+     "VERIFIED by measurement on your PC: MSAA 4x, a far lighter step, fell under your smoothness bar on 5 Dec "
+     "(1% low 94 FPS). DSR renders 1.78 to 4 times the pixels, so it can't pass. DSR itself isn't measured."),
+    ("Image sharpening and NVIDIA Image Scaling",
+     "VERIFIED: NVIDIA Image Scaling is an upscaler (\"NVIDIA Quality upscaling\" in NVIDIA's list), so it renders "
+     "below native. Sharpening alone adds halos and makes shimmer easier to see (NOT VERIFIED here: needs your eyes), "
+     "the opposite of your brief." + _src("nv_header")),
+    ("DLSS and DLAA overrides",
+     "VERIFIED: iRacing has no DLSS, only FSR, so there is nothing for them to act on." + _src("iracing_fsr")),
+    ("Vertical sync: Adaptive and Fast",
+     "VERIFIED: Adaptive switches V-Sync on only above the refresh rate; you run about 130 FPS on 240 Hz screens, so "
+     "it would never engage. V-Sync on with a 120 cap is tested instead." + _src("nv_cpl")),
+    ("Texture filtering optimisations (trilinear, anisotropic sample and filter)",
+     "Covered by Texture filtering quality, which is tested: the Control Panel only offers them below High quality. "
+     "NOT VERIFIED from an NVIDIA document that High quality switches all three off." + _src("nv_cpl")),
+    ("Shader cache size",
+     "Only changes how often shaders are compiled after loading; a replay benchmark can't measure that. The Audit "
+     "tab checks the shader cache is on."),
+    ("Preferred refresh rate",
+     "Overrides the refresh rate a full-screen program asks for; iRacing runs borderless at the desktop rate, and the "
+     "Audit tab checks every screen is at its maximum. NOT VERIFIED that it has no effect in borderless." + _src("nv_cpl")),
+    ("Triple buffering",
+     "VERIFIED: an OpenGL setting (OGL_TRIPLE_BUFFER in NVIDIA's list); iRacing uses DirectX 11." + _src("nv_header")),
+    ("CUDA, OpenGL, stereo, VR pre-rendered frames, background frame rate",
+     "VERIFIED: they don't apply to iRacing in DirectX 11 on monitors." + _src("nv_cpl")),
+]
+
+
+def drop_measured(cands: list, previous: dict | None) -> tuple[list, list[dict]]:
+    """Leaves out what an earlier run already measured and didn't keep (same label), except RETEST. Returns
+    (candidates left, skipped rows)."""
+    rows = {r.get("label"): r for r in (previous or {}).get("rows") or []}
+    when = str((previous or {}).get("t") or "")[:10]
+    out, skipped = [], []
+    for c in cands:
+        r = rows.get(c.label)
+        if (r and c.id not in RETEST and not r.get("keep") and r.get("verdict")
+                and str(r.get("verified", "")).startswith("VERIFIED")):
+            skipped.append({"item": c.label, "why": f"VERIFIED: measured on your PC on {when}. {r.get('line', '')}"})
+        else:
+            out.append(c)
+    return out, skipped
 
 SMOOTH_SHARE = 0.8         # smoothness bar: 1% low at least 80 % of the preferred frame rate (120 -> 96)
 CARS_UP_TO = 28            # the field in the test replay
@@ -91,8 +165,8 @@ def candidates(flat: dict, nv_now: dict | None, nv_problem: str | None, other_pl
     else:
         skipped.append({"item": "Render scale",
                         "why": "VERIFIED: already at native resolution, the highest iRacing offers. Its only scaling, "
-                               "FSR, renders below native (iRacing support). Driver supersampling (DSR) can't apply to "
-                               "one window across 3 separate screens, so it isn't tried. Source: "
+                               "FSR, renders below native (iRacing support). Driver supersampling (DSR) is covered under "
+                               "NVIDIA below. Source: "
                                + SOURCES["iracing_fsr"][1]})
     sq = _int(flat, "ShaderQuality")
     if sq is not None and sq < 3:
@@ -111,21 +185,41 @@ def candidates(flat: dict, nv_now: dict | None, nv_problem: str | None, other_pl
         skipped.append({"item": "NVIDIA driver settings", "why": nv_problem})
     else:
         nv_now = nv_now or {}
-        if nv_now.get(nvdrs.QUALITY_ENHANCEMENTS) != nvdrs.TEXQ_HIGH or nv_now.get(nvdrs.NO_NEG_LODBIAS) != 1:
-            out.append(Candidate("texq", "NVIDIA", "quality", "Texture filtering: high quality, negative LOD clamped",
-                                 "Steadier textures on kerbs, fences and road lines (anti-shimmer).",
-                                 nv={("app", nvdrs.QUALITY_ENHANCEMENTS): nvdrs.TEXQ_HIGH,
-                                     ("app", nvdrs.NO_NEG_LODBIAS): 1}, sources=("nv_header",)))
+        if nv_now.get(nvdrs.NO_NEG_LODBIAS) != 1:
+            out.append(Candidate("lodclamp", "NVIDIA", "quality", "Texture filtering: negative LOD bias clamped",
+                                 "Stops textures being sharpened past what the screen can show, the classic cause of "
+                                 "crawling road lines and kerbs (anti-shimmer).",
+                                 nv={("app", nvdrs.NO_NEG_LODBIAS): 1}, sources=("nv_header", "nv_cpl")))
+        if nv_now.get(nvdrs.QUALITY_ENHANCEMENTS) != nvdrs.TEXQ_HIGH:
+            out.append(Candidate("texq", "NVIDIA", "quality", "Texture filtering quality: high quality",
+                                 "Full-quality texture filtering, no driver shortcuts.",
+                                 nv={("app", nvdrs.QUALITY_ENHANCEMENTS): nvdrs.TEXQ_HIGH},
+                                 sources=("nv_header", "nv_cpl")))
         aniso = _int(flat, "MaxAniso")
         if aniso is not None and aniso < 16:
             out.append(Candidate("af", "NVIDIA", "quality", f"Anisotropic filtering {aniso}x to 16x (driver)",
                                  "Sharper road texture at shallow angles.",
                                  nv={("app", nvdrs.ANISO_MODE_SELECTOR): 1, ("app", nvdrs.ANISO_MODE_LEVEL): 16},
                                  sources=("nv_header",)))
+        if nv_now.get("ao_supported") == 1 and not nv_now.get(nvdrs.AO_MODE):
+            out.append(Candidate("ao", "NVIDIA", "quality", "Ambient occlusion (driver): quality",
+                                 "Soft contact shadows where objects meet.",
+                                 nv={("app", nvdrs.AO_MODE): 2}, sources=("nv_header", "nv_cpl")))
+        elif nv_now.get("ao_supported") is not None:
+            skipped.append({"item": "Ambient occlusion (driver)",
+                            "why": "VERIFIED: NVIDIA's own profile for iRacing doesn't enable driver ambient occlusion "
+                                   "(read from the driver), and NVIDIA says it only works in supported programs. "
+                                   "Source: " + SOURCES["nv_cpl"][1]})
         if nv_now.get(nvdrs.PREFERRED_PSTATE) != 1:
             out.append(Candidate("pstate", "NVIDIA", "system", "Power management: prefer maximum performance",
                                  "Keeps the GPU clocks up between frames.",
                                  nv={("app", nvdrs.PREFERRED_PSTATE): 1}, sources=("nv_header",)))
+        if nv_now.get(nvdrs.THREAD_CONTROL) != 1:
+            out.append(Candidate("threaded", "NVIDIA", "system", "Threaded optimization: on",
+                                 "Lets the driver spread its work over more CPU cores. Whether it changes DirectX 11 "
+                                 "here is NOT VERIFIED; the measurement decides.",
+                                 nv={("app", nvdrs.THREAD_CONTROL): 1}, sources=("nv_header", "nv_cpl")))
+        skipped += [{"item": n, "why": w} for n, w in NV_NOT_TRIED]
     # --- frame pacing (one at most)
     if _int(flat, "LimitFrameRate") == 1:
         skipped.append({"item": "Frame cap", "why": f"Already capped at {_int(flat, 'DesiredFPSLimit')} FPS."})
@@ -133,6 +227,16 @@ def candidates(flat: dict, nv_now: dict | None, nv_problem: str | None, other_pl
         out.append(Candidate("cap120", "iRacing", "sync", f"Frame cap {CAP_EVEN} FPS",
                              "Half of 240 Hz: even frame pacing when the PC holds it. Lower average FPS.",
                              ini={"LimitFrameRate": "1", "DesiredFPSLimit": str(CAP_EVEN)}, sources=("iracing_stutter",)))
+        if not nv_problem:
+            out.append(Candidate("drvcap", "NVIDIA", "sync", f"Max frame rate {CAP_EVEN} FPS (NVIDIA driver)",
+                                 "The driver's own limiter instead of iRacing's: a different way of pacing frames.",
+                                 nv={("app", nvdrs.FRL_FPS): CAP_EVEN}, sources=("nv_header",)))
+            if refresh and int(refresh) % CAP_EVEN == 0:
+                out.append(Candidate("vsync120", "NVIDIA", "sync", f"V-Sync on, cap {CAP_EVEN} FPS",
+                                     f"Each frame shown for exactly {int(refresh) // CAP_EVEN} refreshes, no tearing. "
+                                     "Adds some input lag.",
+                                     ini={"LimitFrameRate": "1", "DesiredFPSLimit": str(CAP_EVEN)},
+                                     nv={("app", nvdrs.VSYNCMODE): nvdrs.VSYNC_FORCE_ON}, sources=("nv_cpl",)))
     if not nv_problem and refresh:
         cap = int(refresh) - GSYNC_CAP_BELOW
         out.append(Candidate("gsync", "NVIDIA", "gsync", f"G-SYNC on (windowed), V-Sync on, cap {cap} FPS",
