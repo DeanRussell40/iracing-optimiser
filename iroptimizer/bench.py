@@ -663,6 +663,7 @@ def analyze_bundle(bdir: Path) -> dict:
             events, bgs, *(lambda ws: (min(ws), max(ws)) if ws else (None, None))(
                 [w["t_start"] for w in meta["windows"]] + [w["t_end"] for w in meta["windows"]])),
         "present_mode": metrics.present_mode_summary(base_frames),
+        "present_modes": {n: metrics.present_mode_summary(measured.get(n) or []) for n in vnames},
         "columns": info.get("columns"),
         "surface": surf,
         "settings_key": _settings_key(fp),

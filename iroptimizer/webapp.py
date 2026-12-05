@@ -22,7 +22,8 @@ from . import __version__, abtest, applog, dashboard
 APP = "iRacing Optimiser"
 WEBUI = Path(__file__).parent / "webui"
 _ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
-TESTS = ("repeat", "background", "guided", "powerplan", "restart", "graphics", "floorprobe", "costrank", "pick")
+TESTS = ("repeat", "background", "guided", "powerplan", "restart", "graphics", "floorprobe", "costrank", "pick",
+         "tuneall")
 REOPEN_TIMEOUT_S = 900.0
 AFTER_LOAD_S = 10.0  # the sim is still streaming the track when the SDK first shows the replay
 
@@ -72,7 +73,8 @@ class Api:
                  bench_overrides: dict | None = None, updater=None, settings_snapshot: Callable | None = None,
                  sim_ctl=None, sim_running: Callable[[], bool] | None = None,
                  simhub_capture: Callable | None = None, audit_parts: dict | None = None,
-                 powercfg: Callable | None = None, reopener=None):
+                 powercfg: Callable | None = None, reopener=None, drs_factory=None,
+                 refresh: Callable[[], int | None] | None = None):
         self._out_dir = Path(out_dir) if out_dir else default_out_dir()
         self._bench_root = self._out_dir / "bench"
         applog.setup(self._out_dir)
@@ -117,6 +119,11 @@ class Api:
         from . import iniswitch
         self._ini_restored = iniswitch.restore_leftover(self._out_dir, **({"running": sim_running} if sim_running
                                                                           else {}))
+        from . import nvdrs
+        self._drs_factory = drs_factory or nvdrs.NvApiBackend
+        self._refresh = refresh
+        self._nv_restored = (nvdrs.restore_leftover(self._out_dir, self._drs_factory)
+                             if drs_factory or sys.platform == "win32" else [])
         self._sim_ctl = sim_ctl
         if reopener is None and sim_ctl is None:
             from . import clicklearn
@@ -306,7 +313,7 @@ class Api:
         try:
             from . import audit, changelog
             if audit_result is None:
-                kw = {"snapshot": self._snapshot, **(self._audit_parts or {})}
+                kw = {"snapshot": self._snapshot, "extra": lambda: [], **(self._audit_parts or {})}  # no disk/screen noise
                 audit_result = audit.run(**kw)
             changelog.record(self._out_dir, changelog.snapshot(audit_result), reason)
         except Exception:
@@ -798,6 +805,11 @@ class Api:
             job.rank_names = dict(cands)
             job.cleanup = lambda: self._finish_ini(job, driver, sim, sw)
             job.title = f"What costs the most frames: {len(cands)} settings, one step lower each"
+        elif test == "tuneall":
+            r = self._tuneall_setup(job, cfg, opts)
+            if not r.get("ok"):
+                return r
+            variants, cfg = r["variants"], r["cfg"]
         elif test == "guided":
             a = (str(opts.get("a") or "").strip() or "A")[:60]
             b = (str(opts.get("b") or "").strip() or "B")[:60]
@@ -814,13 +826,16 @@ class Api:
             job.title = f"{b} vs {a}"
         n = cfg.runs * (len(variants) if variants else 1) + cfg.warmup_runs
         job.eta_s = n * (cfg.seconds + cfg.settle_s + 2)
-        if test in ("restart", "graphics", "floorprobe", "costrank", "pick"):
+        if test in ("restart", "graphics", "floorprobe", "costrank", "pick", "tuneall"):
             plan = bench.schedule(variants, cfg.runs, cfg.warmup_runs, cfg.per_load)
             switches = sum(1 for k, (vi, _w) in enumerate(plan) if k == 0 or plan[k - 1][0] != vi)
             job.eta_s += switches * (90 + cfg.seconds + cfg.settle_s)  # restart, reload, one settling run
+        job.eta_s += getattr(job, "eta_extra_s", 0)
         self._job = job
         run_bench = self._run_bench or bench.run_bench
         driver = self._driver_factory() if self._driver_factory else bench.IRSDKDriver()
+        if test == "tuneall":
+            job.tune["driver_box"]["d"] = driver
         if self._capture_factory:
             capture = self._capture_factory
         else:
@@ -868,6 +883,8 @@ class Api:
                             json.dumps({"t": time.strftime("%Y-%m-%dT%H:%M:%S"), "rows": rows}), encoding="utf-8")
                     except OSError:
                         pass
+                if test == "tuneall":
+                    lines = self._tuneall_finish(job, cfg, Path(bdir), driver, capture, run_bench, extra)
                 if test == "restart":
                     c = (s.get("comparisons") or [{}])[0]
                     ok = c.get("verdict") == "same"
@@ -922,6 +939,173 @@ class Api:
                 job.state = final
         threading.Thread(target=run, daemon=True).start()
         return {"ok": True, "eta_min": round(job.eta_s / 60, 1), "title": job.title}
+
+    # ------------------------------------------------------------------ make it better, all layers (tuneall.py)
+    def _tuneall_setup(self, job: Job, cfg, opts: dict) -> dict:
+        import dataclasses
+        from . import apply as applier, bench, config_reader, iniswitch, nvdrs, powerplan, tuneall
+        sim = self._sim_ctl
+        if sim is None:
+            from . import simctl as sim
+        try:
+            cfgi = config_reader.load(str(self._ini_dir()) if self._ini_dir else None)
+        except Exception as e:
+            return {"ok": False, "error": f"Couldn't read iRacing's settings: {e}"}
+        if not cfgi.renderer:
+            return {"ok": False, "error": "iRacing's graphics settings file wasn't found."}
+        flat = {k.lower(): v for k, v in (cfgi.renderer.as_dict().get("Graphics Options") or
+                                          cfgi.renderer.flat()).items()}
+        drs = nvdrs.DrsSwitch(self._out_dir, self._drs_factory)
+        nv_problem = drs.available()
+        nv_now = {}
+        if not nv_problem:
+            for sid in (nvdrs.QUALITY_ENHANCEMENTS, nvdrs.NO_NEG_LODBIAS, nvdrs.PREFERRED_PSTATE):
+                try:
+                    nv_now[sid] = drs.current("app", sid)
+                except Exception:
+                    pass
+        kw = {"run": self._powercfg} if self._powercfg else {}
+        other, plan_sw, active = None, None, None
+        try:
+            found, active = powerplan.plans(**kw)
+            o = powerplan.pick_other(found, active) if active else None
+            if o:
+                other, plan_sw = (o, found[o]), powerplan.Switcher(self._out_dir, **kw)
+        except Exception:
+            pass
+        try:
+            from . import hardware
+            refresh = self._refresh() if self._refresh else (hardware.display_info() or {}).get("refresh")
+        except Exception:
+            refresh = None
+        cands, skipped = tuneall.candidates(flat, nv_now, nv_problem, other, refresh)
+        for key in {k for c in cands for k in c.ini}:
+            if cfgi.renderer.get(key) is None:
+                cands = [c for c in cands if key not in c.ini]
+                skipped.append({"item": key, "why": f"{key} isn't in {cfgi.renderer.path.name}."})
+        if not cands:
+            return {"ok": False, "error": "Nothing left to try: every option the test covers is already at its best."}
+        sw = iniswitch.IniSwitch(self._out_dir, cfgi.renderer.path, **({"running": self._sim_running}
+                                                                      if self._sim_running else {}),
+                                 backup=lambda: applier.backup(cfgi.directory, "before_test"))
+        driver_box, failed = {}, set()
+
+        def to(c):
+            def f():
+                driver = driver_box["d"]
+                self._close_sim(job, driver, sim)
+                sw.restore()
+                drs.restore()
+                if plan_sw:
+                    plan_sw.restore()
+                if c is not None:
+                    try:
+                        if c.ini:
+                            sw.set(c.ini)
+                        if c.nv:
+                            drs.set(c.nv)
+                        if c.power_plan and plan_sw:
+                            plan_sw.switch(c.power_plan, active)
+                        self._log(job, "Changed: " + c.label)
+                    except Exception as e:  # never half-changed: this one runs on your settings and isn't judged
+                        failed.add(c.id)
+                        sw.restore()
+                        drs.restore()
+                        if plan_sw:
+                            plan_sw.restore()
+                        self._log(job, f"Couldn't switch to {c.label} ({e}). Everything was put back; this step "
+                                       "runs on your settings and is reported as not measured.")
+                self._reopen_sim(job, driver, sim)
+            return f
+        variants = [bench.Variant("Your settings", settle_runs=1, apply=to(None))] + [
+            bench.Variant(c.label, settle_runs=1, apply=to(c), description=c.why) for c in cands]
+        cfg = dataclasses.replace(cfg, seconds=min(cfg.seconds, 45.0), runs=4, warmup_runs=0, per_load=2)
+        pref = float(self._settings().get("min_fps") or 120)
+        job.tune = {"cands": cands, "skipped": skipped, "to": to, "sw": sw, "drs": drs, "plan_sw": plan_sw,
+                    "active": active, "bar": tuneall.SMOOTH_SHARE * pref, "driver_box": driver_box, "sim": sim,
+                    "failed": failed}
+        job.eta_extra_s = 6 * (cfg.seconds + cfg.settle_s + 2) + 4 * (90 + cfg.seconds)  # the final check
+        job.cleanup = lambda: self._tuneall_cleanup(job)
+        job.title = f"Make it better: {len(cands)} changes across iRacing, NVIDIA and Windows"
+        self._log(job, "Trying: " + "; ".join(c.label for c in cands))
+        for sk in skipped:
+            self._log(job, f"Not tried: {sk['item']}. {sk['why']}")
+        return {"ok": True, "variants": variants, "cfg": cfg}
+
+    def _tuneall_finish(self, job: Job, cfg, bdir: Path, driver, capture, run_bench, extra) -> list[str]:
+        import dataclasses
+        from . import bench, tuneall
+        t = job.tune
+        s1 = bench.analyze_bundle(bdir)
+        rows = tuneall.judge(s1.get("comparisons") or [], t["cands"], t["bar"], s1.get("present_modes"), t["failed"])
+        for r in rows:
+            self._log(job, f"[{r['verified']}] {r['line']}")
+        comb = tuneall.combined(t["cands"], rows)
+        kept, final_rows = [], rows
+        summary = {"t": time.strftime("%Y-%m-%dT%H:%M:%S"), "phase1": bdir.name, "rows": rows,
+                   "skipped": t["skipped"], "bar": t["bar"]}
+        if comb:
+            self._log(job, "Checking every kept change together against your settings…")
+            v2 = [bench.Variant("Your settings", settle_runs=1, apply=t["to"](None)),
+                  bench.Variant(comb.label, settle_runs=1, apply=t["to"](comb))]
+            cfg2 = dataclasses.replace(cfg, runs=6, per_load=3)
+            b2 = Path(run_bench(cfg2, self._out_dir, driver, capture, log=lambda x: self._log(job, x), stop=job.stop,
+                                variants=v2, **extra))
+            s2 = bench.analyze_bundle(b2)
+            c2 = (s2.get("comparisons") or [{}])[0]
+            summary["phase2"], summary["combined"] = b2.name, c2
+            if tuneall.combined_ok(c2, t["bar"]):
+                self._tuneall_keep(job, comb)
+                kept = [r for r in rows if r["keep"]]
+                self._log(job, "[VERIFIED] All kept changes together are as smooth as before or better: "
+                               + (c2.get("verdict_text") or "no numbers") + ". They stay.")
+            else:
+                for r in rows:
+                    r["keep"] = False
+                self._log(job, "[VERIFIED] Together they measured less smooth (" + (c2.get("verdict_text") or "no numbers") +
+                               "), so nothing was kept. Your settings are as they were.")
+        summary["kept"] = [r["label"] for r in kept]
+        try:
+            (self._out_dir / "tune_all.json").write_text(json.dumps(summary, default=str), encoding="utf-8")
+        except OSError:
+            pass
+        head = (f"Kept {len(kept)} change{'s' if len(kept) != 1 else ''}: " + "; ".join(r["label"] for r in kept) + "."
+                if kept else "Nothing was kept: no change measured as smooth as your settings with a better picture.")
+        return [head] + [f"[{r['verified']}] {r['line']}" for r in final_rows] + [
+            f"Not tried: {sk['item']}. {sk['why']}" for sk in t["skipped"]]
+
+    def _tuneall_keep(self, job: Job, comb) -> None:
+        """Makes the combined changes permanent: iRacing closed, everything put back, then the kept set written for
+        good (journals dropped so no restore undoes them). A backup of iRacing's files was made at the start."""
+        t = job.tune
+        self._close_sim(job, t["driver_box"]["d"], t["sim"])
+        t["sw"].restore()
+        t["drs"].restore()
+        if t["plan_sw"]:
+            t["plan_sw"].restore()
+        if comb.ini:
+            t["sw"].set(comb.ini)
+            t["sw"].state.unlink(missing_ok=True)
+        if comb.nv:
+            t["drs"].keep(comb.nv)
+        if comb.power_plan and t["plan_sw"]:
+            t["plan_sw"].switch(comb.power_plan, t["active"])
+            t["plan_sw"].state.unlink(missing_ok=True)
+        self._record_settings(reason="the Make it better test kept its changes")
+        self._log(job, "Kept changes written. iRacing was closed to do that; open it again as usual.")
+
+    def _tuneall_cleanup(self, job: Job) -> None:
+        t = getattr(job, "tune", None)
+        if not t:
+            return
+        if t["sw"].state.is_file() or t["drs"].journal.is_file() or (t["plan_sw"] and t["plan_sw"].state.is_file()):
+            if "d" in t["driver_box"]:
+                self._close_sim(job, t["driver_box"]["d"], t["sim"])
+            t["sw"].restore()
+            t["drs"].restore()
+            if t["plan_sw"]:
+                t["plan_sw"].restore()
+            self._log(job, "Everything the test changed was put back. iRacing was closed to do that.")
 
     def _save_floor(self, fv: dict) -> None:
         """Keeps the latest floor check, for the picker to start from."""
