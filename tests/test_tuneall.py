@@ -323,3 +323,19 @@ def test_results_stay_current_when_only_non_graphics_lines_change():
     b["renderer"]["Graphics Options"]["MSAASamples"] = "4"
     assert config_reader.graphics_diff(config_reader.graphics_values(a), config_reader.graphics_values(b)) == [
         "MSAASamples 2 to 4"]
+
+
+def test_short_summary():
+    from iroptimizer import tuneall
+    rows = [{"label": "Mirror detail high", "keep": True, "verdict": "same", "low1": [106, 106]},
+            {"label": "MSAA 2x to 4x", "keep": False, "verdict": "worse", "low1": [106, 98]},
+            {"label": "V-Sync on, cap 120 FPS", "keep": False, "verdict": "worse", "low1": [106, 77]},
+            {"label": "Low Latency Mode Ultra", "keep": False, "verdict": None, "low1": [None, None]}]
+    comb = {"verdict": "same", "metrics": {"low1_fps": {"a": 104.5, "b": 104.7}, "avg_fps": {"a": 136.8, "b": 136.5}}}
+    s = tuneall.short_summary(rows, ["Mirror detail high"], comb)
+    assert s[0] == "Changed: Mirror detail high."
+    assert "just as smooth" in s[1] and "104.5 to 104.7" in s[1] and "137 to 136" in s[1]
+    assert "2 other changes" in s[2] and "V-Sync on, cap 120 FPS" in s[2] and "77" in s[2]
+    assert "Low Latency Mode Ultra" in s[3]
+    assert len(s) <= 5
+    assert tuneall.short_summary([], [], None)[0].startswith("Nothing changed")

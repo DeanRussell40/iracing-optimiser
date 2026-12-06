@@ -915,6 +915,7 @@ class Api:
                     lines.insert(0, fv["text"])
                     self._save_floor(fv)
                 job.result = {"id": Path(bdir).name, "lines": [x for x in lines if x],
+                              "summary": getattr(job, "summary", None) or [],
                               "verdicts": [c.get("verdict") for c in s.get("comparisons") or []]}
                 final = "done"
                 self._log(job, "Finished.")
@@ -1122,6 +1123,8 @@ class Api:
                 self._log(job, "[VERIFIED] Together they measured less smooth (" + (c2.get("verdict_text") or "no numbers") +
                                "), so nothing was kept. Your settings are as they were.")
         summary["kept"] = [r["label"] for r in kept]
+        job.summary = tuneall.short_summary(rows, summary["kept"], summary.get("combined"))
+        summary["short"] = job.summary
         try:
             (self._out_dir / "tune_all.json").write_text(json.dumps(summary, default=str), encoding="utf-8")
         except OSError:
