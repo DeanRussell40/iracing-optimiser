@@ -40,13 +40,14 @@ function dialog({title, html, ok = "OK", cancel = "Cancel", prompt = false}) {
 }
 function show(name) {
   screen = name;
-  for (const s of ["tune", "race", "testsview", "audit", "results", "backups"]) {
+  for (const s of ["tune", "mine", "race", "testsview", "audit", "results", "backups"]) {
     $(s).hidden = s !== name;
     document.querySelector(`.nav[data-screen=${s}]`).setAttribute("aria-current", s === name);
   }
   if (name === "results") drawChart();
   if (name === "audit" && !loadAudit.done) loadAudit();
   if (name === "race") racePoll();
+  if (name === "mine") loadMine();
 }
 // ------------------------------------------------------------------ race monitor
 const RC_STATE = {idle: "Not recording", waiting: "Waiting for you to go on track…", recording: "Recording", analysing: "Analysing the session…"};
@@ -111,6 +112,20 @@ async function raceApply(what, label) {
   refresh();
 }
 const AU = {data: null, area: "", show: "", closed: new Set()};
+const MINE_DOT = {raised: "ok", best: "ok", top: "ok", untested: "warn", unknown: "bad"};
+async function loadMine() {
+  const r = await call("my_settings");
+  if (!r || !r.sections) { $("mine-body").innerHTML = "<p class='note'>Couldn't read your settings.</p>"; return; }
+  const c = r.counts || {};
+  const good = (c.raised || 0) + (c.best || 0) + (c.top || 0);
+  $("mine-sub").textContent = `${good} best measured or at the top. ${c.untested || 0} not tested higher yet. ` +
+    `${c.unknown || 0} couldn't be read.`;
+  $("mine-body").innerHTML = r.sections.map(s => `<div class="card"><h2>${esc(s.title)}</h2><table><thead><tr>` +
+    `<th>Setting</th><th>Now</th><th>Is it the best?</th></tr></thead><tbody>` +
+    s.rows.map(x => `<tr><td>${esc(x.name)}</td><td>${esc(x.value)}</td><td><span class="dot ${MINE_DOT[x.status]}"></span>` +
+      `${esc(x.status_text)}${x.test ? ` <span class="note">(${esc(x.test)})</span>` : ""}</td></tr>`).join("") +
+    `</tbody></table></div>`).join("");
+}
 async function loadAudit() {
   loadAudit.done = true;
   $("au-rows").innerHTML = `<tr><td colspan="5" class="empty">Reading your settings…</td></tr>`;

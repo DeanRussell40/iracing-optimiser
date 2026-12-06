@@ -1123,6 +1123,8 @@ class Api:
                 self._log(job, "[VERIFIED] Together they measured less smooth (" + (c2.get("verdict_text") or "no numbers") +
                                "), so nothing was kept. Your settings are as they were.")
         summary["kept"] = [r["label"] for r in kept]
+        from . import settingsview
+        settingsview.remember(self._out_dir, final_rows, summary["t"][:10])
         job.summary = tuneall.short_summary(rows, summary["kept"], summary.get("combined"))
         summary["short"] = job.summary
         try:
@@ -1420,6 +1422,51 @@ class Api:
             return {"ok": False, "error": str(e)}
 
     # ------------------------------------------------------------------ backups
+    def my_settings(self) -> dict:
+        """Every setting the app knows, its value now, and whether it's the best measured. Read only."""
+        from . import config_reader, nvdrs, settingsview, tuneall
+        try:
+            cfgi = config_reader.load(str(self._ini_dir()) if self._ini_dir else None)
+            graphics = config_reader.graphics_values(config_reader.snapshot(cfgi))
+            flat = cfgi.renderer.flat() if cfgi.renderer else {}
+            graphics = {k: flat[k] for k, _n in settingsview.IRACING if k in flat} | graphics
+            maxes = tuneall.ranges_from_comments(cfgi.renderer.path) if cfgi.renderer else {}
+        except Exception:
+            graphics, maxes = {}, {}
+        nv = None
+        try:
+            drs = nvdrs.DrsSwitch(self._out_dir, self._drs_factory)
+            if not drs.available():
+                nv = {}
+                for key, sid, _n, scope in settingsview.NVIDIA:
+                    try:
+                        nv[key] = drs.effective(scope, sid)
+                    except Exception:
+                        nv[key] = None
+        except Exception:
+            nv = None
+        win = {}
+        try:
+            from . import powerplan
+            found, active = powerplan.plans(**({"run": self._powercfg} if self._powercfg else {}))
+            win["plan"] = found.get(active) if active else None
+        except Exception:
+            pass
+        try:
+            from . import winswitch
+            g = winswitch.WinSwitch(self._out_dir, self._win_backend).b.get(winswitch.GAME_MODE)
+            win["gamemode"] = 1 if g is None else g
+        except Exception:
+            pass
+        if sys.platform == "win32":
+            try:
+                import winreg
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers") as k:
+                    win["hags"] = int(winreg.QueryValueEx(k, "HwSchMode")[0])
+            except OSError:
+                pass
+        return settingsview.build(graphics, maxes, nv, win, settingsview.measured(self._out_dir))
+
     def backups(self) -> dict:
         from . import apply as applier
         ini = self._ini()

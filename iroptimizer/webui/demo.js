@@ -227,6 +227,7 @@ window.DEMO_API = {
     return {job: j}; },
   answer: async () => { job.answered = true; return {ok: true}; },
   stop: async () => { job.state = "stopped"; return {ok: true}; },
+  my_settings: async () => ({counts: {top: 1, untested: 1}, sections: [{title: "iRacing", rows: [{name: "Crowd", value: "3", status: "top", status_text: "Already at the top iRacing allows (VERIFIED, from iRacing's file)", test: ""}, {name: "Grass and trees", value: "1", status: "untested", status_text: "Not tested higher yet (NOT VERIFIED best)", test: ""}]}]}),
   update_status: async () => ({available: false, state: "current"}), update_install: async () => ({ok: false}), open_classic: async () => ({ok: true}), open_report: async () => ({ok: true}), open_results_folder: async () => ({ok: true}),
   relaunch_admin: async () => ({ok: true}), backup_now: async () => ({ok: true}), restore: async () => ({ok: true}),
   log_js: async () => ({ok: true}), add_note: async () => ({ok: true}),
