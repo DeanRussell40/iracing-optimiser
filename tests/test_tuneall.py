@@ -339,3 +339,16 @@ def test_short_summary():
     assert "Low Latency Mode Ultra" in s[3]
     assert len(s) <= 5
     assert tuneall.short_summary([], [], None)[0].startswith("Nothing changed")
+
+
+def test_reflections_foliage_motionblur_from_comments(tmp_path):
+    f = tmp_path / "r.ini"
+    f.write_text("[Graphics Options]\nNumDynamicCubemaps=0 ; 0=off, 1=one, 2=two\nFoliageDetail=1 ; 0=low, 1=med, 2=high\n"
+                 "MotionBlurDrivingCams=0 ; 0=off, 1=on\nHeadlightLevel=2 ; 0=low, 1=med, 2=high\n", encoding="utf-8")
+    mx = tuneall.ranges_from_comments(f)
+    c, _ = tuneall.candidates({"numdynamiccubemaps": "0", "foliagedetail": "1", "motionblurdrivingcams": "0",
+                               "headlightlevel": "2"}, {}, None, None, 240, maxes=mx)
+    ids = {x.id: x for x in c}
+    assert ids["reflections"].ini == {"NumDynamicCubemaps": "2"}
+    assert ids["foliage"].ini == {"FoliageDetail": "2"} and ids["motionblur"].ini == {"MotionBlurDrivingCams": "1"}
+    assert "headlights" not in ids  # already at the top

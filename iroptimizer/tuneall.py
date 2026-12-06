@@ -82,7 +82,16 @@ QUALITY_GROUPS = [
     ("detail", "Trackside detail up: cars, objects, pits, grandstands, crowd, event", "Fuller trackside scenery.",
      ("CarDetail", "ObjectDetail", "PitObjectDetail", "GrandstandDetail", "CrowdDetail", "WeekendDetail")),
     ("mirrordetail", "Mirror detail high", "More detail in the mirrors.", ("MirrorDetail",)),
+    ("reflections", "Reflections up: dynamic cubemaps, screen-space reflections", "Real reflections on cars and track.",
+     ("NumDynamicCubemaps", "SSRLevel")),
+    ("foliage", "Grass and trees up", "Fuller grass and trees.", ("FoliageDetail", "GrassDetail", "TwoPassTrees")),
+    ("motionblur", "Motion blur on (in the car)", "Smoother-looking motion at speed.", ("MotionBlurDrivingCams",)),
+    ("headlights", "Headlights detail up", "Better-lit night and dusk racing.", ("HeadlightLevel",)),
+    ("trackdetail", "Track texture updates up", "Sharper rubber, marbles and track wear.",
+     ("DynamicTrackTextureUpdateRate",)),
 ]
+# Settings only changed when iRacing's own comment in your file gives their range; keys your file doesn't have are left
+# out by themselves.
 
 
 # Every other NVIDIA 3D setting, and why the test doesn't switch it.
