@@ -37,7 +37,10 @@ AA_TR_MULTISAMPLE = 0x10FC2D9C        # transparency multisampling: 4 on
 AA_TR_SUPERSAMPLE = 0x10D48A85        # transparency supersampling: 0x14 = 2x (Profile Inspector's value list)
 MFAA = 0x0098C1AC                     # "Enable sample interleaving (MFAA)": 1 on
 PRERENDERLIMIT = 0x007BA09E           # "Maximum pre-rendered frames": 0 app-controlled, 1 = Low Latency Mode On
-LOW_LATENCY_MODE = 0x0005F543         # NOT in NVIDIA's public list: 0 off, 1 on, 2 ultra (Profile Inspector users)
+LOW_LATENCY_MODE = 0x10835000         # "Ultra Low Latency - Enabled": 0 off, 1 on (Profile Inspector CustomSettingNames.xml;
+                                     # NOT in NVIDIA's public list). With PRERENDERLIMIT 1 this is the Control Panel's
+                                     # "Ultra". 0x0005F543 only records the Control Panel's choice; the driver refused it
+                                     # (NVAPI -160) on Dean's PC, 6 Dec.
 RBAR_FEATURE = 0x000F00BA             # NOT in NVIDIA's public list: rBAR Feature, 1 = enabled (Profile Inspector)
 RBAR_OPTIONS = 0x000F00BB             # NOT in NVIDIA's public list: rBAR Options, 1 (Profile Inspector)
 AO_MODE_ACTIVE = 0x00664339           # "NVIDIA Predefined Ambient Occlusion Usage": 1 = the driver supports AO here
@@ -51,7 +54,7 @@ NAMES = {VRR_MODE: "G-SYNC mode (global)", VRR_APP_OVERRIDE: "G-SYNC for iRacing
          AA_MODE_SELECTOR: "Antialiasing mode", AA_MODE_METHOD: "Antialiasing setting",
          AA_TR_MULTISAMPLE: "Antialiasing transparency multisampling",
          AA_TR_SUPERSAMPLE: "Antialiasing transparency supersampling", MFAA: "MFAA",
-         PRERENDERLIMIT: "Maximum pre-rendered frames", LOW_LATENCY_MODE: "Low latency mode", RBAR_FEATURE: "Resizable BAR",
+         PRERENDERLIMIT: "Maximum pre-rendered frames", LOW_LATENCY_MODE: "Ultra Low Latency", RBAR_FEATURE: "Resizable BAR",
          RBAR_OPTIONS: "Resizable BAR options"}
 
 _IDS = {"Initialize": 0x0150E828, "CreateSession": 0x0694D52E, "LoadSettings": 0x375DBD6B,

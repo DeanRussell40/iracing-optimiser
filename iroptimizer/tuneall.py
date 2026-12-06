@@ -49,8 +49,9 @@ SOURCES = {
                   "https://github.com/2m/iracing-config/blob/master/rendererDX11.ini"),
     "ir_reflex_notes": ("iRacing 2022 Season 1 Patch 2 release notes (Reflex and boost mode)",
                         "https://support.iracing.com/support/solutions/articles/31000163283-2022-season-1-patch-2-release-notes-2022-01-25-03-"),
-    "g3d_llm": ("Guru3D forum: Low Latency Mode flag 0x0005F543, 0 off, 1 on, 2 ultra (user report)",
-                "https://forums.guru3d.com/threads/new-ultra-low-latency-mode-from-nvidia-in-new-drivers-pros-and-cons.428179/page-2"),
+    "g3d_llm": ("NVIDIA Profile Inspector setting list: Ultra Low Latency - Enabled 0x10835000, with Maximum pre-rendered "
+                "frames 1",
+                "https://github.com/Orbmu2k/nvidiaProfileInspector/blob/master/nvidiaProfileInspector/CustomSettingNames.xml"),
     "ms_parking": ("Microsoft: processor power management options (core parking minimum cores)",
                    "https://learn.microsoft.com/en-us/windows-hardware/customize/power-settings/options-for-perf-state-engine-coreparkingmincores"),
     "npi_rebar": ("NVIDIA Profile Inspector guide: forcing Resizable BAR per game (rBAR Feature and Options)",
@@ -351,7 +352,7 @@ def candidates(flat: dict, nv_now: dict | None, nv_problem: str | None, other_pl
         rfx = _int(flat, "NvReflexMode")
         if rfx is not None:
             names = {0: "Reflex off", 1: "Reflex on", 2: "Reflex on + boost"}
-            ult = {("app", nvdrs.LOW_LATENCY_MODE): 2, ("app", nvdrs.PRERENDERLIMIT): 1}
+            ult = {("app", nvdrs.LOW_LATENCY_MODE): 1, ("app", nvdrs.PRERENDERLIMIT): 1}
             lat = [(f"rfx{m}", names[m], {"NvReflexMode": str(m)}, {}) for m in (2, 1, 0) if m != rfx]
             lat += [("llm_on", "Reflex off, Low Latency Mode On", {"NvReflexMode": "0"},
                      {("app", nvdrs.PRERENDERLIMIT): 1}),

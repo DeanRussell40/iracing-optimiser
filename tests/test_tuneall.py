@@ -275,7 +275,7 @@ def test_latency_combinations_and_judging():
     c, _ = tuneall.candidates(flat() | {"nvreflexmode": "2"}, {}, None, None, 240)
     lat = {x.id: x for x in c if x.kind == "latency"}
     assert set(lat) == {"rfx1", "rfx0", "llm_on", "llm_ultra", "rfx_ultra"}
-    assert lat["llm_ultra"].ini == {"NvReflexMode": "0"} and lat["llm_ultra"].nv[("app", nvdrs.LOW_LATENCY_MODE)] == 2
+    assert lat["llm_ultra"].ini == {"NvReflexMode": "0"} and lat["llm_ultra"].nv[("app", nvdrs.LOW_LATENCY_MODE)] == 1
     comp = _cmp(lat["rfx0"].label, "same")
     comp["metrics"]["display_latency_p50_ms"] = {"a": 20.0, "b": 15.0, "result": "better"}
     comp2 = _cmp(lat["llm_on"].label, "same")
