@@ -317,8 +317,13 @@ function showResult(j) {
   const box = $("run-result");
   if (j.state !== "done" || !j.result) { box.hidden = true; return; }
   const v = (j.result.verdicts || [])[0];
-  $("run-verdict").textContent = v ? (VERDICT[v] || v) : "Measured";
-  $("run-lines").innerHTML = (j.result.lines || []).map(l => `<p>${esc(l)}</p>`).join("") || "<p>Finished.</p>";
+  $("run-verdict").textContent = (j.result.summary || []).length ? "The short version" : v ? (VERDICT[v] || v) : "Measured";
+  const lines = (j.result.lines || []).map(l => `<p>${esc(l)}</p>`).join("");
+  const sum = j.result.summary || [];
+  $("run-lines").innerHTML = sum.length
+    ? `<div class="summary">${sum.map(l => `<p>${esc(l)}</p>`).join("")}</div>` +
+      `<details><summary>Every change, with its numbers</summary>${lines}</details>`
+    : (lines || "<p>Finished.</p>");
   $("run-report").dataset.id = j.result.id || "";
   $("run-report").hidden = !j.result.id;
   box.hidden = false;

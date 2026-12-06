@@ -49,8 +49,9 @@ SOURCES = {
                   "https://github.com/2m/iracing-config/blob/master/rendererDX11.ini"),
     "ir_reflex_notes": ("iRacing 2022 Season 1 Patch 2 release notes (Reflex and boost mode)",
                         "https://support.iracing.com/support/solutions/articles/31000163283-2022-season-1-patch-2-release-notes-2022-01-25-03-"),
-    "g3d_llm": ("Guru3D forum: Low Latency Mode flag 0x0005F543, 0 off, 1 on, 2 ultra (user report)",
-                "https://forums.guru3d.com/threads/new-ultra-low-latency-mode-from-nvidia-in-new-drivers-pros-and-cons.428179/page-2"),
+    "g3d_llm": ("NVIDIA Profile Inspector setting list: Ultra Low Latency - Enabled 0x10835000, with Maximum pre-rendered "
+                "frames 1",
+                "https://github.com/Orbmu2k/nvidiaProfileInspector/blob/master/nvidiaProfileInspector/CustomSettingNames.xml"),
     "ms_parking": ("Microsoft: processor power management options (core parking minimum cores)",
                    "https://learn.microsoft.com/en-us/windows-hardware/customize/power-settings/options-for-perf-state-engine-coreparkingmincores"),
     "npi_rebar": ("NVIDIA Profile Inspector guide: forcing Resizable BAR per game (rBAR Feature and Options)",
@@ -351,7 +352,7 @@ def candidates(flat: dict, nv_now: dict | None, nv_problem: str | None, other_pl
         rfx = _int(flat, "NvReflexMode")
         if rfx is not None:
             names = {0: "Reflex off", 1: "Reflex on", 2: "Reflex on + boost"}
-            ult = {("app", nvdrs.LOW_LATENCY_MODE): 2, ("app", nvdrs.PRERENDERLIMIT): 1}
+            ult = {("app", nvdrs.LOW_LATENCY_MODE): 1, ("app", nvdrs.PRERENDERLIMIT): 1}
             lat = [(f"rfx{m}", names[m], {"NvReflexMode": str(m)}, {}) for m in (2, 1, 0) if m != rfx]
             lat += [("llm_on", "Reflex off, Low Latency Mode On", {"NvReflexMode": "0"},
                      {("app", nvdrs.PRERENDERLIMIT): 1}),
@@ -524,3 +525,27 @@ def combined_ok(comparison: dict, bar: float) -> bool:
     v = comparison.get("verdict")
     low_b = _m(comparison, "low1_fps", "b")
     return v in ("same", "better") and low_b is not None and low_b >= bar
+
+
+def short_summary(rows: list[dict], kept: list[str], combined_cmp: dict | None) -> list[str]:
+    """The four or five lines shown at the top of the result: what changed, how smooth it is now against before,
+    what was left off, and what (if anything) the user must do. The full per-change lines go below, folded away."""
+    out = []
+    out.append(("Changed: " + "; ".join(kept) + ".") if kept else "Nothing changed: your settings stay as they were.")
+    c = combined_cmp or {}
+    la, lb = _m(c, "low1_fps", "a"), _m(c, "low1_fps", "b")
+    aa, ab = _m(c, "avg_fps", "a"), _m(c, "avg_fps", "b")
+    if kept and None not in (la, lb):
+        word = {"better": "smoother", "same": "just as smooth"}.get(c.get("verdict"), "checked")
+        avg = f", average {aa:.0f} to {ab:.0f} FPS" if None not in (aa, ab) else ""
+        out.append(f"Smoothness: {word}. 1% low {la:.1f} to {lb:.1f} FPS{avg}. VERIFIED (measured on your PC).")
+    measured = [r for r in rows if not r.get("keep") and r.get("verdict") and r["low1"][1] is not None]
+    untested = [r["label"] for r in rows if not r.get("verdict") or r["low1"][1] is None]
+    if measured:
+        worst = min(measured, key=lambda r: r["low1"][1])
+        out.append(f"Left off: {len(measured)} other change{'s' if len(measured) != 1 else ''}, because they were less "
+                   f"smooth or gave no gain (the worst, {worst['label']}, dropped the 1% low to {worst['low1'][1]:.0f}).")
+    if untested:
+        out.append(f"Couldn't measure: {', '.join(untested)}. Nothing was changed for these.")
+    out.append("Nothing for you to do. Everything else the test changed was put back.")
+    return out
