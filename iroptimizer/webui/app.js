@@ -48,6 +48,7 @@ function show(name) {
   if (name === "audit" && !loadAudit.done) loadAudit();
   if (name === "race") racePoll();
   if (name === "mine") loadMine();
+  if (name === "tune") loadMaint();
 }
 // ------------------------------------------------------------------ race monitor
 const RC_STATE = {idle: "Not recording", waiting: "Waiting for you to go on track…", recording: "Recording", analysing: "Analysing the session…"};
@@ -112,7 +113,7 @@ async function raceApply(what, label) {
   refresh();
 }
 const AU = {data: null, area: "", show: "", closed: new Set()};
-const MINE_DOT = {raised: "ok", best: "ok", top: "ok", untested: "warn", unknown: "bad"};
+const MINE_DOT = {raised: "good", best: "good", top: "good", untested: "warn", unknown: "bad"};
 async function loadMine() {
   const r = await call("my_settings");
   if (!r || !r.sections) { $("mine-body").innerHTML = "<p class='note'>Couldn't read your settings.</p>"; return; }
@@ -125,6 +126,33 @@ async function loadMine() {
     s.rows.map(x => `<tr><td>${esc(x.name)}</td><td>${esc(x.value)}</td><td><span class="dot ${MINE_DOT[x.status]}"></span>` +
       `${esc(x.status_text)}${x.test ? ` <span class="note">(${esc(x.test)})</span>` : ""}</td></tr>`).join("") +
     `</tbody></table></div>`).join("");
+}
+async function loadMaint() {
+  const r = await call("maintenance");
+  if (!r || !r.ok) { $("mt-head").textContent = (r && r.error) || "Couldn't check."; $("mt-body").innerHTML = ""; return; }
+  $("mt-head").textContent = r.headline;
+  let h = "";
+  if (r.drift && r.drift.length) {
+    h += `<table><thead><tr><th>Setting</th><th>Measured best</th><th>Now</th></tr></thead><tbody>` +
+      r.drift.map(d => `<tr><td>${esc(d.name)}</td><td>${esc(d.was)}</td><td>${esc(d.now)}</td></tr>`).join("") +
+      `</tbody></table><p><button class="btn small" id="mt-putback">Put back</button> ` +
+      `<button class="ghost small" id="mt-accept">Keep today's settings as my best</button></p>` +
+      `<p class="note">Put back writes the measured values again (iRacing must be closed; your files are backed up first). ` +
+      `Keep makes today's values the new reference without measuring them.</p>`;
+  }
+  if (r.updates && r.updates.length) {
+    h += `<ul>` + r.updates.map(u => `<li>${esc(u.what)}: ${esc(u.was)} → ${esc(u.now)}</li>`).join("") + `</ul>` +
+      `<p><button class="ghost small" data-start="repeat">Measure again (about 15 min)</button></p>`;
+  }
+  if (r.latest) h += `<p>${esc(r.latest.text)}</p>`;
+  if (r.capture && r.capture.length) h += `<p>New capture or overlay tool running since your best: ${esc(r.capture.join(", "))}. ` +
+    `These copy or hook frames; close them before racing unless you need them. NOT VERIFIED how much each costs on this PC.</p>`;
+  const warn = (r.house || []).filter(x => x.level === "warn");
+  if (warn.length) h += `<ul>` + warn.map(x => `<li><strong>${esc(x.name)}:</strong> ${esc(x.value)}. ${esc(x.note)}</li>`).join("") + `</ul>`;
+  if (r.trend && r.trend.length > 1) h += `<p class="note">1% low over time (your settings, each test): ` +
+    r.trend.map(t => `${esc(String(t.when || "").slice(5, 10))} ${num(t.low1)}`).join(" · ") +
+    (r.low1 != null ? `. Measured best ${num(r.low1)}.` : ".") + `</p>`;
+  $("mt-body").innerHTML = h;
 }
 async function loadAudit() {
   loadAudit.done = true;
@@ -479,6 +507,21 @@ function wire() {
     raceApply({recs: ids}, `${ids.length} change${ids.length > 1 ? "s" : ""}`);
   });
   $("rc-profiles").addEventListener("click", e => { const b = e.target.closest("[data-profile]"); if (b) raceApply({profile: b.dataset.profile}, `the ${b.dataset.profile} profile`); });
+  $("mt-check").addEventListener("click", loadMaint);
+  $("mt-body").addEventListener("click", async e => {
+    if (e.target.id === "mt-putback") {
+      if (!await dialog({title: "Put these settings back?", html: "<p>Close iRacing first: it rewrites its settings file when it exits. Your iRacing files are backed up first.</p>", ok: "Put back"})) return;
+      const r = await call("put_back");
+      r.ok ? toast(r.text || "Done.", true) : toast(r.error || "Couldn't put them back.");
+      loadMaint();
+    } else if (e.target.id === "mt-accept") {
+      if (!await dialog({title: "Keep today's settings as your best?", html: "<p>The app stops flagging these changes. They haven't been measured: run Make it better or Measure my PC to check them.</p>", ok: "Keep them"})) return;
+      const r = await call("save_best");
+      r.ok ? toast("Saved as your reference.", true) : toast(r.error || "Couldn't save.");
+      loadMaint();
+    }
+  });
+  loadMaint();
   $("bk-now").addEventListener("click", async () => {
     const r = await call("backup_now");
     r.ok ? (toast("Backup saved.", true), refresh()) : toast(r.error || "Backup failed.");

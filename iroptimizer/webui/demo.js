@@ -227,6 +227,8 @@ window.DEMO_API = {
     return {job: j}; },
   answer: async () => { job.answered = true; return {ok: true}; },
   stop: async () => { job.state = "stopped"; return {ok: true}; },
+  maintenance: async () => ({ok: true, has_best: true, headline: "1 setting changed since your measured best (2026-12-07). Put back restores them; nothing changes until you press it.", drift: [{key: "MSAASamples", name: "Anti-aliasing (MSAA)", was: "2", now: "1", can_put_back: true}], updates: [{what: "NVIDIA driver", was: "621.47", now: "622.10"}], capture: [], house: [], trend: [{when: "2026-12-05T14:00:00", low1: 102}, {when: "2026-12-06T11:00:00", low1: 106}], low1: 106}),
+  put_back: async () => ({ok: true, text: "Put back: Anti-aliasing (MSAA)."}), save_best: async () => ({ok: true}),
   my_settings: async () => ({counts: {top: 1, untested: 1}, sections: [{title: "iRacing", rows: [{name: "Crowd", value: "3", status: "top", status_text: "Already at the top iRacing allows (VERIFIED, from iRacing's file)", test: ""}, {name: "Grass and trees", value: "1", status: "untested", status_text: "Not tested higher yet (NOT VERIFIED best)", test: ""}]}]}),
   update_status: async () => ({available: false, state: "current"}), update_install: async () => ({ok: false}), open_classic: async () => ({ok: true}), open_report: async () => ({ok: true}), open_results_folder: async () => ({ok: true}),
   relaunch_admin: async () => ({ok: true}), backup_now: async () => ({ok: true}), restore: async () => ({ok: true}),
