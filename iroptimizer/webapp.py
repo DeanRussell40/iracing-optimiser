@@ -75,7 +75,8 @@ class Api:
                  simhub_capture: Callable | None = None, audit_parts: dict | None = None,
                  powercfg: Callable | None = None, reopener=None, drs_factory=None,
                  refresh: Callable[[], int | None] | None = None, win_backend=None,
-                 sim_priority: Callable[[], str | None] | None = None, process_names: Callable | None = None):
+                 sim_priority: Callable[[], str | None] | None = None, process_names: Callable | None = None,
+                 housekeeping: Callable[[], list] | None = None):
         self._out_dir = Path(out_dir) if out_dir else default_out_dir()
         self._bench_root = self._out_dir / "bench"
         applog.setup(self._out_dir)
@@ -95,6 +96,7 @@ class Api:
         self._sim_running = sim_running
         self._sim_priority_fn = sim_priority
         self._process_names = process_names
+        self._housekeeping = housekeeping
         self._scan_seconds = scan_seconds
         self._opener = opener
         self._bench_overrides = bench_overrides or {}
@@ -1145,6 +1147,7 @@ class Api:
         import dataclasses
         from . import bench, tuneall
         t = job.tune
+        sim_path = self._sim_path()
         s1 = bench.analyze_bundle(bdir)
         rows = tuneall.judge(s1.get("comparisons") or [], t["cands"], t["bar"], s1.get("present_modes"), t["failed"])
         for r in rows:
@@ -1192,6 +1195,15 @@ class Api:
                 self._log(job, "[VERIFIED] Together they measured less smooth (" + (c2.get("verdict_text") or "no numbers") +
                                "), so nothing was kept. Your settings are as they were.")
         summary["kept"] = [r["label"] for r in kept]
+        # your measured best, for the maintenance check: the kept set's numbers, else your settings' own
+        cm = (summary.get("combined") or {}).get("metrics") or {}
+        base = (s1.get("repeatability") or {}).get("metrics") or {}
+        if kept and (cm.get("low1_fps") or {}).get("b") is not None:
+            b_low, b_avg = cm["low1_fps"]["b"], (cm.get("avg_fps") or {}).get("b")
+        else:
+            b_low, b_avg = (base.get("low1_fps") or {}).get("median"), (base.get("avg_fps") or {}).get("median")
+        self.save_best(b_low, b_avg, (rep or {}).get("spread_pct") and rep["spread_pct"] / 2, sim_path)
+        self._log(job, "Saved as your measured best: the app will tell you if any of these settings change.")
         from . import settingsview
         settingsview.remember(self._out_dir, final_rows, summary["t"][:10])
         job.summary = tuneall.short_summary(rows, summary["kept"], summary.get("combined"), rep, load)
@@ -1491,8 +1503,8 @@ class Api:
             return {"ok": False, "error": str(e)}
 
     # ------------------------------------------------------------------ backups
-    def my_settings(self) -> dict:
-        """Every setting the app knows, its value now, and whether it's the best measured. Read only."""
+    def _read_settings(self) -> tuple[dict, dict, dict | None, dict]:
+        """(iRacing graphics, iRacing value ranges, NVIDIA {key: value} or None, Windows). Read only."""
         from . import config_reader, nvdrs, settingsview, tuneall
         try:
             cfgi = config_reader.load(str(self._ini_dir()) if self._ini_dir else None)
@@ -1519,6 +1531,7 @@ class Api:
             from . import powerplan
             found, active = powerplan.plans(**({"run": self._powercfg} if self._powercfg else {}))
             win["plan"] = found.get(active) if active else None
+            win["plan_guid"] = active
         except Exception:
             pass
         try:
@@ -1539,7 +1552,190 @@ class Api:
                     win["hags"] = int(winreg.QueryValueEx(k, "HwSchMode")[0])
             except OSError:
                 pass
+        return graphics, maxes, nv, win
+
+    def my_settings(self) -> dict:
+        """Every setting the app knows, its value now, and whether it's the best measured. Read only."""
+        from . import settingsview
+        graphics, maxes, nv, win = self._read_settings()
         return settingsview.build(graphics, maxes, nv, win, settingsview.measured(self._out_dir))
+
+    # ------------------------------------------------------------------ maintenance (maintenance.py)
+    def _maint_values(self) -> tuple[dict, dict, dict]:
+        """(values, plain names, how to put each back) for every setting the app can read now."""
+        from . import settingsview, tuneall, winswitch
+        graphics, _maxes, nv, win = self._read_settings()
+        values, names, apply = {}, {}, {}
+        ir = dict(settingsview.IRACING)
+        for k, v in graphics.items():
+            if k in ir:
+                values[k], names[k], apply[k] = str(v), ir[k], {"kind": "ini"}
+        for key, sid, n, scope in settingsview.NVIDIA:
+            v = (nv or {}).get(key)
+            if v is not None:
+                values[key], names[key], apply[key] = v, n, {"kind": "nv", "scope": scope, "sid": sid}
+        if win.get("plan"):
+            values["win:plan"], names["win:plan"] = win["plan"], "Power plan"
+            apply["win:plan"] = {"kind": "plan", "guid": win.get("plan_guid")}
+        if win.get("gamemode") is not None:
+            values["win:gamemode"], names["win:gamemode"] = win["gamemode"], "Game Mode"
+            apply["win:gamemode"] = {"kind": "win", "key": list(winswitch.GAME_MODE)}
+        if "priority" in win:
+            values["win:priority"], names["win:priority"] = win["priority"] or 2, "iRacing priority (3 = High, 2 = Normal)"
+            apply["win:priority"] = {"kind": "win", "key": list(tuneall.PRIORITY), "none_is": 2}
+        if win.get("hags") is not None:
+            values["win:hags"], names["win:hags"] = win["hags"], "Hardware GPU scheduling (2 = on)"
+        return values, names, apply
+
+    def _versions(self, sim_path: str | None = None) -> dict:
+        out = {}
+        try:
+            from . import hardware
+            out["driver"] = next((g.get("driver") for g in hardware.gpu_info() if g.get("vendor") == "nvidia"), None)
+        except Exception:
+            pass
+        try:
+            p = Path(sim_path or r"C:\Program Files (x86)\iRacing\iRacingSim64DX11.exe")
+            if p.is_file():
+                out["iracing"] = "build of " + time.strftime("%Y-%m-%d %H:%M", time.localtime(p.stat().st_mtime))
+        except OSError:
+            pass
+        if sys.platform == "win32":
+            try:
+                import winreg
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") as k:
+                    out["windows"] = (f"{winreg.QueryValueEx(k, 'CurrentBuild')[0]}."
+                                      f"{winreg.QueryValueEx(k, 'UBR')[0]}")
+            except OSError:
+                pass
+        return out
+
+    @staticmethod
+    def _sim_path() -> str | None:
+        try:
+            import psutil
+            from . import tuneall
+            for p in psutil.process_iter(["name", "exe"]):
+                if (p.info["name"] or "").lower() == tuneall.SIM_EXE.lower():
+                    return p.info["exe"]
+        except Exception:
+            return None
+        return None
+
+    def _procs(self) -> set:
+        try:
+            if self._process_names:
+                return set(self._process_names())
+            from . import winsys
+            return {n for n, _ in winsys.process_table().values()}
+        except Exception:
+            return set()
+
+    def save_best(self, low1=None, avg=None, noise_pct=None, sim_path: str | None = None) -> dict:
+        """Saves today's settings as the measured best (after a Make it better run, or when you accept them)."""
+        from . import maintenance
+        try:
+            values, names, apply = self._maint_values()
+            old = maintenance.load_best(self._out_dir) or {}
+            sim = sim_path or self._sim_path() or old.get("sim_path")
+            d = maintenance.save_best(self._out_dir, values, names, self._versions(sim),
+                                      low1 if low1 is not None else old.get("low1"),
+                                      avg if avg is not None else old.get("avg"),
+                                      noise_pct if noise_pct is not None else old.get("noise_pct"), apply, self._procs())
+            if sim:
+                d["sim_path"] = sim
+                (self._out_dir / maintenance.BEST).write_text(json.dumps(d, default=str), encoding="utf-8")
+            return {"ok": True}
+        except Exception as e:
+            return {"ok": False, "error": f"Couldn't save: {e}"}
+
+    def _house_items(self) -> list[dict]:
+        from . import checks
+        house = []
+        try:
+            docs = self._ini_dir() if self._ini_dir else None
+            sysdrive = Path(os.environ.get("SystemDrive", "C:") + "\\") if sys.platform == "win32" else Path("/")
+            house += checks.free_space({"Windows": sysdrive, **({"iRacing": Path(docs)} if docs else {})})
+            house.append(checks.pending_reboot(checks.key_exists))
+            if docs:
+                house.append(checks.onedrive(Path(docs)))
+        except Exception:
+            pass
+        return house
+
+    def maintenance(self) -> dict:
+        """The Maintenance card: drift, updates, new capture tools, housekeeping, trend. Read only."""
+        from . import maintenance
+        try:
+            best = maintenance.load_best(self._out_dir)
+            values, _n, _a = self._maint_values()
+            house = self._housekeeping() if self._housekeeping else self._house_items()
+            try:
+                history = dashboard.load_history(self._bench_root)
+            except Exception:
+                history = []
+            r = maintenance.report(best, values, self._versions((best or {}).get("sim_path")), self._procs(), house,
+                                   history)
+            if best and r["trend"] and str(r["trend"][-1]["when"]) > best["t"]:
+                r["latest"] = maintenance.compare_quick(best, r["trend"][-1]["low1"])
+            return {"ok": True, **r}
+        except Exception as e:
+            return {"ok": False, "error": f"Couldn't check: {e}"}
+
+    def put_back(self, keys=None) -> dict:
+        """Puts drifted settings back to the measured best. Only when you press the button; iRacing must be closed."""
+        from . import apply as applier, config_reader, iniswitch, maintenance, nvdrs, winswitch
+        best = maintenance.load_best(self._out_dir)
+        if not best:
+            return {"ok": False, "error": "No measured best saved yet."}
+        values, _n, _a = self._maint_values()
+        todo = [d for d in maintenance.drift(best, values) if d["can_put_back"] and (not keys or d["key"] in keys)]
+        if not todo:
+            return {"ok": True, "done": [], "text": "Nothing to put back."}
+        running = self._sim_running() if self._sim_running else bool(self._sim_path())
+        ap = best["apply"]
+        if running and any(ap[d["key"]]["kind"] == "ini" for d in todo):
+            return {"ok": False, "error": "Close iRacing first: it rewrites its settings file when it exits."}
+        done, failed = [], []
+        ini = {d["key"]: d["was"] for d in todo if ap[d["key"]]["kind"] == "ini"}
+        if ini:
+            try:
+                cfgi = config_reader.load(str(self._ini_dir()) if self._ini_dir else None)
+                sw = iniswitch.IniSwitch(self._out_dir, cfgi.renderer.path, running=lambda: running,
+                                         backup=lambda: applier.backup(cfgi.directory, "before_put_back"),
+                                         state_name="ini_put_back.json")
+                sw.set(ini)
+                sw.state.unlink(missing_ok=True)
+                done += list(ini)
+            except Exception as e:
+                failed.append(f"iRacing ({e})")
+        nv = {(ap[d["key"]]["scope"], ap[d["key"]]["sid"]): int(d["was"]) for d in todo if ap[d["key"]]["kind"] == "nv"}
+        if nv:
+            try:
+                nvdrs.DrsSwitch(self._out_dir, self._drs_factory).keep(nv)
+                done += [d["key"] for d in todo if ap[d["key"]]["kind"] == "nv"]
+            except Exception as e:
+                failed.append(f"NVIDIA ({e})")
+        for d in todo:
+            a = ap[d["key"]]
+            try:
+                if a["kind"] == "win":
+                    v = int(d["was"])
+                    winswitch.WinSwitch(self._out_dir, self._win_backend).keep(
+                        {tuple(a["key"]): None if a.get("none_is") == v else v})
+                    done.append(d["key"])
+                elif a["kind"] == "plan" and a.get("guid"):
+                    from . import powerplan
+                    (self._powercfg or powerplan._powercfg)("/setactive", a["guid"])
+                    done.append(d["key"])
+            except Exception as e:
+                failed.append(f"{d['name']} ({e})")
+        self._record_settings(reason="you pressed Put back")
+        names = [d["name"] for d in todo if d["key"] in done]
+        return {"ok": not failed, "done": done,
+                "text": ("Put back: " + ", ".join(names) + "." if names else "") +
+                        (" Couldn't put back: " + "; ".join(failed) + "." if failed else ""),
+                **({"error": "Couldn't put back: " + "; ".join(failed)} if failed else {})}
 
     def backups(self) -> dict:
         from . import apply as applier

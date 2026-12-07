@@ -160,3 +160,4 @@ tr.event td{color:var(--mute);font-size:13px}tr.event .tag{margin-right:6px}
 
 .result .summary p{font-size:16px;margin:0 0 8px}
 .result .summary{margin-bottom:12px}
+.maint{margin:0 0 18px}.maint table{width:100%;margin:8px 0}.maint ul{margin:8px 0;padding-left:18px}
