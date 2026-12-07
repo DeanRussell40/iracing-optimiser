@@ -623,3 +623,9 @@ def test_leftover_recorders_cleaned(monkeypatch):
     assert r == {"processes": 1, "sessions": 1}
     assert orphan.killed and not mine.killed and not other.killed
     assert calls[-1][1:] == ["stop", "iRacingOptimizer_5384_1796512357_1", "-ets"]
+
+
+def test_my_settings_api_runs(tmp_path):
+    api = make_api(tmp_path)
+    r = api.my_settings()
+    assert [s["title"] for s in r["sections"]] == ["iRacing", "NVIDIA (iRacing profile)", "Windows"]

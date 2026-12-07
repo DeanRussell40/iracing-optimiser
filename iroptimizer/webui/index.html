@@ -8,6 +8,7 @@
 <nav class="rail" aria-label="Screens">
  <div class="brand">iRacing <span>Optimiser</span><small id="version-top"></small></div>
  <button class="nav" data-screen="tune" aria-current="true">Tune</button>
+ <button class="nav" data-screen="mine" aria-current="false">My settings</button>
  <button class="nav" data-screen="race" aria-current="false">Race</button>
  <button class="nav" data-screen="testsview" aria-current="false">Tests</button>
  <button class="nav" data-screen="audit" aria-current="false">Audit</button>
@@ -148,6 +149,11 @@
  </div>
 </section>
 
+<section id="mine" hidden>
+ <h1>My settings</h1>
+ <p class="sub" id="mine-sub">Every setting, its value now, and whether it's the best measured on this PC.</p>
+ <div id="mine-body"><p class="note">Reading your settings…</p></div>
+</section>
 <section id="backups" hidden>
  <h1>Backups</h1>
  <p class="sub" id="bk-sub">Your iRacing settings are saved before anything changes. One click puts them back.</p>
