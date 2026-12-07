@@ -75,7 +75,8 @@ class Api:
                  simhub_capture: Callable | None = None, audit_parts: dict | None = None,
                  powercfg: Callable | None = None, reopener=None, drs_factory=None,
                  refresh: Callable[[], int | None] | None = None, win_backend=None,
-                 sim_priority: Callable[[], str | None] | None = None, process_names: Callable | None = None):
+                 sim_priority: Callable[[], str | None] | None = None, process_names: Callable | None = None,
+                 housekeeping: Callable[[], list] | None = None):
         self._out_dir = Path(out_dir) if out_dir else default_out_dir()
         self._bench_root = self._out_dir / "bench"
         applog.setup(self._out_dir)
@@ -95,6 +96,7 @@ class Api:
         self._sim_running = sim_running
         self._sim_priority_fn = sim_priority
         self._process_names = process_names
+        self._housekeeping = housekeeping
         self._scan_seconds = scan_seconds
         self._opener = opener
         self._bench_overrides = bench_overrides or {}
@@ -1647,22 +1649,27 @@ class Api:
         except Exception as e:
             return {"ok": False, "error": f"Couldn't save: {e}"}
 
+    def _house_items(self) -> list[dict]:
+        from . import checks
+        house = []
+        try:
+            docs = self._ini_dir() if self._ini_dir else None
+            sysdrive = Path(os.environ.get("SystemDrive", "C:") + "\\") if sys.platform == "win32" else Path("/")
+            house += checks.free_space({"Windows": sysdrive, **({"iRacing": Path(docs)} if docs else {})})
+            house.append(checks.pending_reboot(checks.key_exists))
+            if docs:
+                house.append(checks.onedrive(Path(docs)))
+        except Exception:
+            pass
+        return house
+
     def maintenance(self) -> dict:
         """The Maintenance card: drift, updates, new capture tools, housekeeping, trend. Read only."""
-        from . import checks, maintenance
+        from . import maintenance
         try:
             best = maintenance.load_best(self._out_dir)
             values, _n, _a = self._maint_values()
-            house = []
-            try:
-                docs = self._ini_dir() if self._ini_dir else None
-                sysdrive = Path(os.environ.get("SystemDrive", "C:") + "\\") if sys.platform == "win32" else Path("/")
-                house += checks.free_space({"Windows": sysdrive, **({"iRacing": Path(docs)} if docs else {})})
-                house.append(checks.pending_reboot(checks.key_exists))
-                if docs:
-                    house.append(checks.onedrive(Path(docs)))
-            except Exception:
-                pass
+            house = self._housekeeping() if self._housekeeping else self._house_items()
             try:
                 history = dashboard.load_history(self._bench_root)
             except Exception:

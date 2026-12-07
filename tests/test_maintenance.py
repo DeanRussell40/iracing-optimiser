@@ -66,13 +66,14 @@ def test_put_back_only_writes_drifted_settings_and_needs_iracing_closed(tmp_path
     f.write_text(INI, encoding="utf-8")
     sim = FakeSim(f)
     Win.store = {}
-    api = make_api(tmp_path, sim_ctl=sim, sim_running=lambda: sim.running, win_backend=Win(), process_names=set)
+    api = make_api(tmp_path, sim_ctl=sim, sim_running=lambda: sim.running, win_backend=Win(), process_names=set,
+                   housekeeping=list)  # the real disk and Windows Update state aren't this test's
     assert api.save_best(106.0, 137.0, 2.0)["ok"]
     best = json.loads((tmp_path / maintenance.BEST).read_text(encoding="utf-8"))
     assert best["values"]["MSAASamples"] == "2" and best["low1"] == 106.0
     assert best["values"]["win:priority"] == 2  # absent = Normal
     r = api.maintenance()
-    assert r["ok"] and r["headline"].startswith("All good"), r
+    assert r["ok"] and not r["updates"] and r["headline"].startswith("All good"), r
     # iRacing resets MSAA, something sets High priority
     f.write_text(INI.replace("MSAASamples=2", "MSAASamples=1"), encoding="utf-8")
     Win.store[tuneall.PRIORITY] = 3
