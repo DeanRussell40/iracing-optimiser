@@ -61,6 +61,9 @@ SOURCES = {
                      "https://rcsracing93.github.io/iracing-stutter-fix/guide.html"),
     "nv_mfaa": ("NVIDIA: MFAA delivers better performance and superior image quality",
                 "https://www.nvidia.com/en-us/geforce/news/multi-frame-sampled-anti-aliasing-delivers-better-performance-and-superior-image-quality"),
+    "ifeo_priority": ("Microsoft Q&A (user answer, not Microsoft documentation): permanent priority with "
+                      "Image File Execution Options PerfOptions, CpuPriorityClass 3 = High",
+                      "https://learn.microsoft.com/en-us/answers/questions/4362251/how-to-permanently-set-priority-processes-using-re"),
 }
 
 GPU_EFFECT_PCT = 3.0  # a driver image setting that changes GPU time per frame by less than this did nothing measurable
@@ -168,14 +171,16 @@ OTHER_NOT_TRIED = [
      "https://learn.microsoft.com/en-us/windows/win32/api/timeapi/nf-timeapi-timebeginperiod."),
     ("Power throttling / efficiency mode", "Windows applies it to background programs, not the game in front. NOT "
      "VERIFIED for helper apps (SimHub, Crew Chief): the background test measures their effect."),
-    ("CPU Sets, affinity, priority, Process Lasso", "VERIFIED: the 7800X3D has one CCD (AMD), so there are no slower "
-     "cores to steer away from. Easy Anti-Cheat restricting affinity is NOT VERIFIED."),
+    ("CPU Sets, affinity, Process Lasso", "VERIFIED: the 7800X3D has one CCD (AMD), so there are no slower cores to "
+     "steer away from. Easy Anti-Cheat restricting affinity is NOT VERIFIED. iRacing's priority is tested on its own, "
+     "and Process Lasso, if running, is measured paused vs running."),
     ("Defender exclusions", "A security change, so not made unattended. Defender's activity during a race shows in "
      "the background test. NOT VERIFIED that an exclusion helps."),
     ("Disabling Windows services", "Needs restarts; no source shows a gain on this PC class. NOT VERIFIED."),
     ("GPU overclock vs stock", "The app can't switch your Afterburner profile safely while you're away. Manual A/B: "
      "Measure my PC once with stock and once with your OC. NOT VERIFIED which is smoother."),
-    ("DPC and USB latency (wheelbase)", "Needs LatencyMon running during a session; the app can't run it. iRacing's "
+    ("DPC latency per driver (LatencyMon)", "The test records Windows' total DPC and interrupt time in every run "
+     "(VERIFIED, measured). Which driver causes it needs LatencyMon during a session; the app can't run it. iRacing's "
      "stutter article lists it (VERIFIED)." + _src("iracing_stutter")),
     ("RAM / EXPO stability", "Speed is read (Audit). Stability needs a memory test such as TestMem5, which takes the "
      "PC for an hour or more. NOT VERIFIED stable."),
@@ -203,6 +208,27 @@ def drop_measured(cands: list, previous: dict | None) -> tuple[list, list[dict]]
             out.append(c)
     return out, skipped
 
+SIM_EXE = "iRacingSim64DX11.exe"
+PRIORITY = ("reg", "HKLM", r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options"
+            "\\" + SIM_EXE + r"\PerfOptions", "CpuPriorityClass")
+PRIORITY_HIGH = 3
+# Installed apps measured paused vs running, when they are running at the start. (process name, what it is)
+BACKGROUND_APPS = [
+    ("simhubwpf.exe", "SimHub"), ("crewchiefv4.exe", "Crew Chief"), ("windhawk.exe", "Windhawk"),
+    ("msiafterburner.exe", "MSI Afterburner"), ("processlasso.exe", "Process Lasso"),
+    ("icue.exe", "Corsair iCUE"), ("signalrgb.exe", "SignalRGB"), ("openrgb.exe", "OpenRGB"),
+    ("lightingservice.exe", "ASUS Aura"), ("nzxt cam.exe", "NZXT CAM"), ("discord.exe", "Discord"),
+    ("steam.exe", "Steam"), ("trading paints.exe", "Trading Paints"), ("garage61.exe", "Garage 61"),
+]
+BACKGROUND_MAX = 6
+BACKGROUND_NOT_PAUSED = [
+    ("RivaTuner Statistics Server", "Not paused: its hook runs inside iRacing, and freezing the server could freeze the "
+     "sim. NOT VERIFIED either way; measure it by closing it."),
+]
+CLOSE_FPS = 3.0            # a 1% low this close to the bar is a close call
+CLOSE_SHARE = 0.6          # a change this share of the noise level or more, without a verdict, is a close call
+CLOSE_MAX = 6              # at most this many close calls measured again
+
 SMOOTH_SHARE = 0.8         # smoothness bar: 1% low at least 80 % of the preferred frame rate (120 -> 96)
 CARS_UP_TO = 28            # the field in the test replay
 CAP_EVEN = 120             # half of 240 Hz: every frame shown for exactly two refreshes when it holds
@@ -222,6 +248,7 @@ class Candidate:
     files: dict = field(default_factory=dict)         # other iRacing files: {"core" | "app": {key: value}}
     win: dict = field(default_factory=dict)           # Windows: {winswitch key: value}
     sources: tuple = ()
+    pause: tuple = ()                                 # process names paused while this one is measured
 
 
 def _int(flat: dict, key: str):
@@ -233,7 +260,8 @@ def _int(flat: dict, key: str):
 
 def candidates(flat: dict, nv_now: dict | None, nv_problem: str | None, other_plan: tuple[str, str] | None,
                refresh: int | None = 240, maxes: dict | None = None, other: dict | None = None,
-               win_now: dict | None = None, scheme: str | None = None) -> tuple[list[Candidate], list[dict]]:
+               win_now: dict | None = None, scheme: str | None = None,
+               running: set | None = None) -> tuple[list[Candidate], list[dict]]:
     """(candidates, skipped). flat: race graphics {lowercase key: value}. nv_now: {setting id: value in effect for
     iRacing} or None. other_plan: (guid, name) of the power plan to compare with, or None."""
     out: list[Candidate] = []
@@ -412,6 +440,22 @@ def candidates(flat: dict, nv_now: dict | None, nv_problem: str | None, other_pl
                              "Stops Windows parking CPU cores between frames.",
                              win={("pcfg", scheme, winswitch.SUB_PROCESSOR, winswitch.CPMINCORES): 100},
                              sources=("ms_parking",)))
+    if win_now.get("priority", 0) != PRIORITY_HIGH and "priority" in win_now:
+        out.append(Candidate("priority", "Windows", "system", "iRacing at High priority",
+                             "Windows gives the sim's threads the CPU first. Checked after the sim opens: if Windows "
+                             "or the anti-cheat ignored it, it's reported as not applied.",
+                             win={PRIORITY: PRIORITY_HIGH}, sources=("ifeo_priority",)))
+    # --- installed apps: paused vs running (the app never closes or changes them for good)
+    if running is not None:
+        run = {str(n).lower() for n in running}
+        apps = [(exe, name) for exe, name in BACKGROUND_APPS if exe in run]
+        for exe, name in apps[:BACKGROUND_MAX]:
+            out.append(Candidate(f"bg_{exe}", "Apps", "background", f"{name} paused",
+                                 f"Measures what {name} running costs while you race.", pause=(exe,)))
+        for exe, name in apps[BACKGROUND_MAX:]:
+            skipped.append({"item": f"{name} paused", "why": f"Only {BACKGROUND_MAX} apps a run; next run."})
+        if "rtss.exe" in run:
+            skipped += [{"item": n, "why": w} for n, w in BACKGROUND_NOT_PAUSED]
     if other_plan:
         out.append(Candidate("powerplan", "Windows", "system", f"Power plan: {other_plan[1]}",
                              "CPU boost behaviour.", power_plan=other_plan[0], sources=("iracing_stutter",)))
@@ -438,7 +482,11 @@ def judge(comparisons: list[dict], cands: list[Candidate], bar: float, present_m
         row = {"id": cd.id, "label": cd.label, "layer": cd.layer, "kind": cd.kind, "verdict": v,
                "low1": [low_a, low_b], "p99": [p99_a, p99_b], "keep": False, "verified": "VERIFIED",
                "sources": [SOURCES[s] for s in cd.sources]}
+        noise = ((c.get("metrics") or {}).get("low1_fps") or {}).get("noise_pct")
+        row["noise_pct"] = noise
+        row["delta_pct"] = ((c.get("metrics") or {}).get("low1_fps") or {}).get("delta_pct")
         nums = (f"1% low {low_a:.0f} to {low_b:.0f} FPS, slowest 1% of frames {p99_a:.1f} to {p99_b:.1f} ms"
+                + (f", noise level ±{noise:.0f}%" if noise is not None else "")
                 if None not in (low_a, low_b, p99_a, p99_b) else "not enough valid runs")
         if cd.id in (failed or ()):
             row["verified"] = "NOT VERIFIED"
@@ -486,6 +534,14 @@ def judge(comparisons: list[dict], cands: list[Candidate], bar: float, present_m
                 row["line"] = (f"{cd.label}: kept, lower delay with no loss of smoothness ({lt}; {nums})." if ok else
                                f"{cd.label}: not kept, " + ("less smooth" if v in ("worse", "mixed") or low_b < bar
                                                            else "no measurable gain") + f" ({lt}; {nums}).")
+        elif cd.kind == "background":
+            # b = paused. The app never closes your apps: it says what running one costs, you decide.
+            name = cd.label.removesuffix(" paused")
+            row["cost"] = v == "better"
+            row["line"] = (f"{name}: running it costs smoothness. Paused, it measured smoother ({nums}). Close it "
+                           "before racing if you can do without it." if v == "better" else
+                           f"{name}: no measurable cost while running ({nums}). Leave it." if v == "same" else
+                           f"{name}: measured {v} when paused ({nums}), so no gain from closing it. Leave it.")
         elif cd.kind == "gsync":
             pm = (present_modes or {}).get(cd.label) or {}
             flips = pm.get("kind") == "independent"
@@ -514,6 +570,48 @@ def judge(comparisons: list[dict], cands: list[Candidate], bar: float, present_m
     return rows
 
 
+def close_calls(rows: list[dict], bar: float) -> list[str]:
+    """Ids of measured changes whose verdict could flip with another run: a 1% low within CLOSE_FPS of the bar, or a
+    move of at least CLOSE_SHARE of the noise level that didn't reach a verdict. Closest first, at most CLOSE_MAX."""
+    out = []
+    for r in rows:
+        if r.get("verified", "").startswith("NOT") or r["kind"] in ("gsync",) or r["low1"][1] is None:
+            continue
+        near_bar = r["kind"] in ("quality", "drv_quality") and abs(r["low1"][1] - bar) < CLOSE_FPS
+        d, n = r.get("delta_pct"), r.get("noise_pct")
+        near_line = (r.get("verdict") == "same" and d is not None and n and abs(d) >= CLOSE_SHARE * n)
+        near_keep = r["keep"] and r.get("verdict") == "same" and r["kind"] in ("quality", "drv_quality")
+        if near_bar or near_line:
+            out.append((0 if near_bar else 1, -abs(d or 0) / (n or 1), r["id"]))
+        elif near_keep and d is not None and d < 0:
+            out.append((2, -abs(d) / (n or 1), r["id"]))
+    return [i for *_, i in sorted(out)][:CLOSE_MAX]
+
+
+def settle(rows: list[dict], again: list[dict]) -> None:
+    """Second measurement of close calls. Same answer twice: it stands. Different answers: not kept, and said so."""
+    by = {r["id"]: r for r in again}
+    for r in rows:
+        r2 = by.get(r["id"])
+        if not r2:
+            continue
+        first = "kept" if r["keep"] else "costs" if r.get("cost") else "not kept"
+        second = "kept" if r2["keep"] else "costs" if r2.get("cost") else "not kept"
+        a, b = r["low1"][1], r2["low1"][1]
+        if r2.get("verified", "").startswith("NOT") or b is None:
+            r["line"] += " Measured again, but the second run had no valid numbers."
+        elif first == second:
+            r["line"] += f" Measured twice, same answer (second time 1% low {b:.0f} FPS)."
+            r["checked_twice"] = True
+        else:
+            r["keep"] = False
+            r["cost"] = False
+            r["too_close"] = True
+            r["verified"] = "NOT VERIFIED (too close to call)"
+            r["line"] = (f"{r['label']}: too close to call. First run said {first} (1% low {a:.0f}), the second said "
+                         f"{second} ({b:.0f}). Left as it was.")
+
+
 def combined(cands: list[Candidate], rows: list[dict]) -> Candidate | None:
     keep = {r["id"] for r in rows if r["keep"]}
     sel = [c for c in cands if c.id in keep]
@@ -536,9 +634,12 @@ def combined_ok(comparison: dict, bar: float) -> bool:
     return v in ("same", "better") and low_b is not None and low_b >= bar
 
 
-def short_summary(rows: list[dict], kept: list[str], combined_cmp: dict | None) -> list[str]:
-    """The four or five lines shown at the top of the result: what changed, how smooth it is now against before,
-    what was left off, and what (if anything) the user must do. The full per-change lines go below, folded away."""
+def short_summary(rows: list[dict], kept: list[str], combined_cmp: dict | None, noise: dict | None = None,
+                  load: dict | None = None) -> list[str]:
+    """The lines shown at the top of the result: what changed, how smooth it is now against before, how much the
+    numbers wobble, what was left off, what costs smoothness and what (if anything) the user must do. The full
+    per-change lines go below, folded away. noise: repeatability of your settings across the run (low1 spread %,
+    min, max). load: whole-PC DPC and interrupt time on your settings."""
     out = []
     out.append(("Changed: " + "; ".join(kept) + ".") if kept else "Nothing changed: your settings stay as they were.")
     c = combined_cmp or {}
@@ -548,13 +649,34 @@ def short_summary(rows: list[dict], kept: list[str], combined_cmp: dict | None) 
         word = {"better": "smoother", "same": "just as smooth"}.get(c.get("verdict"), "checked")
         avg = f", average {aa:.0f} to {ab:.0f} FPS" if None not in (aa, ab) else ""
         out.append(f"Smoothness: {word}. 1% low {la:.1f} to {lb:.1f} FPS{avg}. VERIFIED (measured on your PC).")
-    measured = [r for r in rows if not r.get("keep") and r.get("verdict") and r["low1"][1] is not None]
-    untested = [r["label"] for r in rows if not r.get("verdict") or r["low1"][1] is None]
+    if noise and noise.get("spread_pct") is not None:
+        out.append(f"Accuracy: your own settings, measured from the start to the end of the test, read "
+                   f"{noise['min']:.0f} to {noise['max']:.0f} FPS 1% low (±{noise['spread_pct'] / 2:.0f}%). Smaller "
+                   "differences than that count as the same. VERIFIED (measured).")
+    test_rows = [r for r in rows if r.get("kind") != "background"]
+    measured = [r for r in test_rows if not r.get("keep") and r.get("verdict") and r["low1"][1] is not None
+                and not r.get("too_close")]
+    untested = [r["label"] for r in test_rows if not r.get("verdict") or r["low1"][1] is None]
+    close = [r["label"] for r in rows if r.get("too_close")]
     if measured:
         worst = min(measured, key=lambda r: r["low1"][1])
         out.append(f"Left off: {len(measured)} other change{'s' if len(measured) != 1 else ''}, because they were less "
                    f"smooth or gave no gain (the worst, {worst['label']}, dropped the 1% low to {worst['low1'][1]:.0f}).")
+    if close:
+        out.append(f"Too close to call (measured twice, different answers, left as they were): {', '.join(close)}.")
+    bg = [r for r in rows if r.get("kind") == "background" and r.get("verdict")]
+    costly = [r["label"].removesuffix(" paused") for r in bg if r.get("cost")]
+    if bg:
+        free = [r["label"].removesuffix(" paused") for r in bg if not r.get("cost") and not r.get("too_close")]
+        out.append("Your apps: " + (f"{', '.join(costly)} cost{'s' if len(costly) == 1 else ''} smoothness while "
+                                    "running. " if costly else "") +
+                   (f"No measurable cost from {', '.join(free)}." if free else ""))
+    if load and load.get("dpc_pct") is not None:
+        out.append(f"Driver time (DPC): {load['dpc_pct']:.1f}% of the CPU, interrupts "
+                   f"{(load.get('interrupt_pct') or 0):.1f}%, while racing. Recorded every run so a jump after a "
+                   "driver or Windows update shows up.")
     if untested:
         out.append(f"Couldn't measure: {', '.join(untested)}. Nothing was changed for these.")
-    out.append("Nothing for you to do. Everything else the test changed was put back.")
+    out.append(("To do: close " + " and ".join(costly) + " before racing (the app never closes your apps)."
+                if costly else "Nothing for you to do.") + " Everything else the test changed was put back.")
     return out

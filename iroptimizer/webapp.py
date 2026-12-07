@@ -74,7 +74,8 @@ class Api:
                  sim_ctl=None, sim_running: Callable[[], bool] | None = None,
                  simhub_capture: Callable | None = None, audit_parts: dict | None = None,
                  powercfg: Callable | None = None, reopener=None, drs_factory=None,
-                 refresh: Callable[[], int | None] | None = None, win_backend=None):
+                 refresh: Callable[[], int | None] | None = None, win_backend=None,
+                 sim_priority: Callable[[], str | None] | None = None, process_names: Callable | None = None):
         self._out_dir = Path(out_dir) if out_dir else default_out_dir()
         self._bench_root = self._out_dir / "bench"
         applog.setup(self._out_dir)
@@ -92,6 +93,8 @@ class Api:
         self._pauser_factory = pauser_factory
         self._ini_dir = ini_dir
         self._sim_running = sim_running
+        self._sim_priority_fn = sim_priority
+        self._process_names = process_names
         self._scan_seconds = scan_seconds
         self._opener = opener
         self._bench_overrides = bench_overrides or {}
@@ -1021,8 +1024,19 @@ class Api:
                 win_now["parking"] = wsw.b.get(("pcfg", scheme, winswitch.SUB_PROCESSOR, winswitch.CPMINCORES))
         except Exception:
             pass
+        try:
+            win_now["priority"] = wsw.b.get(tuneall.PRIORITY)
+        except Exception:
+            pass
+        from . import winsys
+        try:
+            running = (self._process_names() if self._process_names
+                       else {n for n, _ in winsys.process_table().values()})
+        except Exception:
+            running = None
+        pauser = self._pauser_factory(self._out_dir) if self._pauser_factory else winsys.ProcessPauser(self._out_dir)
         cands, skipped = tuneall.candidates(flat, nv_now, nv_problem, other, refresh, maxes=maxes,
-                                            other=other_files, win_now=win_now, scheme=scheme)
+                                            other=other_files, win_now=win_now, scheme=scheme, running=running)
         try:
             prev = json.loads((self._out_dir / "tune_all.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -1041,6 +1055,7 @@ class Api:
         driver_box, failed = {}, set()
 
         def restore_all():
+            pauser.resume()
             sw.restore()
             for x in fsw.values():
                 x.restore()
@@ -1073,6 +1088,20 @@ class Api:
                         self._log(job, f"Couldn't switch to {c.label} ({e}). Everything was put back; this step "
                                        "runs on your settings and is reported as not measured.")
                 self._reopen_sim(job, driver, sim)
+                if c is not None and c.id not in failed:
+                    if c.pause:
+                        got = pauser.pause(list(c.pause))
+                        if not got:
+                            failed.add(c.id)
+                        self._log(job, "Paused: " + (", ".join(got) or "nothing (it had closed, or no access)"))
+                    if tuneall.PRIORITY in c.win:
+                        pr = self._sim_priority()
+                        if pr is not None and pr != "high":
+                            failed.add(c.id)
+                            self._log(job, f"iRacing started at {pr} priority, not High: Windows or the anti-cheat "
+                                           "ignored the setting. Reported as not applied.")
+                        elif pr == "high":
+                            self._log(job, "VERIFIED: iRacing is running at High priority.")
             return f
         variants = [bench.Variant("Your settings", settle_runs=1, apply=to(None))] + [
             bench.Variant(c.label, settle_runs=1, apply=to(c), description=c.why) for c in cands]
@@ -1082,13 +1111,35 @@ class Api:
                     "fsw": fsw, "wsw": wsw, "restore_all": restore_all,
                     "active": active, "bar": tuneall.SMOOTH_SHARE * pref, "driver_box": driver_box, "sim": sim,
                     "failed": failed}
-        job.eta_extra_s = 12 * (cfg.seconds + cfg.settle_s + 2) + 4 * (90 + cfg.seconds + cfg.settle_s)  # final check
+        # final check (12 runs, 4 switches) plus up to CLOSE_MAX close calls measured again (8 runs, 4 switches each)
+        job.eta_extra_s = (12 * (cfg.seconds + cfg.settle_s + 2) + 4 * (90 + cfg.seconds + cfg.settle_s)
+                           + 3 * (8 * (cfg.seconds + cfg.settle_s + 2) + 4 * 90))
         job.cleanup = lambda: self._tuneall_cleanup(job)
         job.title = f"Make it better: {len(cands)} changes across iRacing, NVIDIA and Windows"
         self._log(job, "Trying: " + "; ".join(c.label for c in cands))
         for sk in skipped:
             self._log(job, f"Not tried: {sk['item']}. {sk['why']}")
         return {"ok": True, "variants": variants, "cfg": cfg}
+
+    def _sim_priority(self) -> str | None:
+        """The running sim's priority class: "high", "normal", … or None when it isn't found."""
+        if self._sim_priority_fn:
+            return self._sim_priority_fn()
+        try:
+            import psutil
+            from . import tuneall
+            names = {getattr(psutil, "HIGH_PRIORITY_CLASS", -1): "high", getattr(psutil, "NORMAL_PRIORITY_CLASS", -2):
+                     "normal", getattr(psutil, "ABOVE_NORMAL_PRIORITY_CLASS", -3): "above normal",
+                     getattr(psutil, "BELOW_NORMAL_PRIORITY_CLASS", -4): "below normal",
+                     getattr(psutil, "IDLE_PRIORITY_CLASS", -5): "idle",
+                     getattr(psutil, "REALTIME_PRIORITY_CLASS", -6): "realtime"}
+            for p in psutil.process_iter(["name"]):
+                if (p.info["name"] or "").lower() == tuneall.SIM_EXE.lower():
+                    v = p.nice()
+                    return names.get(v, str(v))
+        except Exception:
+            return None
+        return None
 
     def _tuneall_finish(self, job: Job, cfg, bdir: Path, driver, capture, run_bench, extra) -> list[str]:
         import dataclasses
@@ -1098,10 +1149,28 @@ class Api:
         rows = tuneall.judge(s1.get("comparisons") or [], t["cands"], t["bar"], s1.get("present_modes"), t["failed"])
         for r in rows:
             self._log(job, f"[{r['verified']}] {r['line']}")
+        close = tuneall.close_calls(rows, t["bar"])
+        if close and not job.stop.is_set():
+            again = [c for c in t["cands"] if c.id in close]
+            self._log(job, "Close calls, measuring again: " + "; ".join(c.label for c in again))
+            t["failed"].difference_update(close)
+            vr = [bench.Variant("Your settings", settle_runs=1, apply=t["to"](None))] + [
+                bench.Variant(c.label, settle_runs=1, apply=t["to"](c)) for c in again]
+            br = Path(run_bench(dataclasses.replace(cfg, runs=4, per_load=2), self._out_dir, driver, capture,
+                                log=lambda x: self._log(job, x), stop=job.stop, variants=vr, **extra))
+            sr = bench.analyze_bundle(br)
+            rows2 = tuneall.judge(sr.get("comparisons") or [], again, t["bar"], sr.get("present_modes"), t["failed"])
+            tuneall.settle(rows, rows2)
+            for r in rows:
+                if r["id"] in close:
+                    self._log(job, f"[{r['verified']}] {r['line']}")
         comb = tuneall.combined(t["cands"], rows)
         kept, final_rows = [], rows
+        rep = ((s1.get("repeatability") or {}).get("metrics") or {}).get("low1_fps")
+        load = (s1.get("system_load") or {}).get("Your settings")
         summary = {"t": time.strftime("%Y-%m-%dT%H:%M:%S"), "phase1": bdir.name, "rows": rows,
-                   "skipped": t["skipped"], "bar": t["bar"]}
+                   "skipped": t["skipped"], "bar": t["bar"], "close_calls": close, "noise": rep,
+                   "system_load": s1.get("system_load")}
         if comb:
             self._log(job, "Checking every kept change together against your settings…")
             v2 = [bench.Variant("Your settings", settle_runs=1, apply=t["to"](None)),
@@ -1125,7 +1194,7 @@ class Api:
         summary["kept"] = [r["label"] for r in kept]
         from . import settingsview
         settingsview.remember(self._out_dir, final_rows, summary["t"][:10])
-        job.summary = tuneall.short_summary(rows, summary["kept"], summary.get("combined"))
+        job.summary = tuneall.short_summary(rows, summary["kept"], summary.get("combined"), rep, load)
         summary["short"] = job.summary
         try:
             (self._out_dir / "tune_all.json").write_text(json.dumps(summary, default=str), encoding="utf-8")
@@ -1456,6 +1525,11 @@ class Api:
             from . import winswitch
             g = winswitch.WinSwitch(self._out_dir, self._win_backend).b.get(winswitch.GAME_MODE)
             win["gamemode"] = 1 if g is None else g
+        except Exception:
+            pass
+        try:
+            from . import tuneall, winswitch
+            win["priority"] = winswitch.WinSwitch(self._out_dir, self._win_backend).b.get(tuneall.PRIORITY)
         except Exception:
             pass
         if sys.platform == "win32":

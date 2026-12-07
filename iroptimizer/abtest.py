@@ -59,6 +59,7 @@ def compare(baseline: list[dict], other: list[dict], base_name: str = "A", other
             better = improved > noise and sep_better
             worse = -improved > noise and sep_worse
         out["metrics"][key] = {"label": label, "a": ma, "b": mb, "delta_pct": delta_pct,
+                               "noise_pct": None if key == "stutters_per_min" else round(noise, 1),
                                "result": "better" if better else "worse" if worse else "same"}
     res = [m["result"] for k, m in out["metrics"].items() if k in PRIMARY_KEYS]
     if "worse" in res and "better" in res:

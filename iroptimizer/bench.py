@@ -640,6 +640,12 @@ def analyze_bundle(bdir: Path) -> dict:
             for i in metrics.stutter_indices([f.frametime for f in fr]):
                 events.append({"t": fr[i].t, "ms": round(fr[i].frametime, 1), "variant": w["variant"],
                                "run": w["index"] + 1, "at_s": round(fr[i].t - w["t_start"], 1)})
+    sys_load = {}
+    for n in vnames:
+        ws = [r["window"] for r in runs if r["window"]["variant"] == n and not r["window"]["warmup"]]
+        vals = [winsys.system_load(bgs, w["t_start"], w["t_end"]) for w in ws]
+        sys_load[n] = {k: (sorted(v[k] for v in vals if v.get(k) is not None) or [None])[
+            len([v for v in vals if v.get(k) is not None]) // 2] for k in ("dpc_pct", "interrupt_pct", "cpu_pct")}
     per_variant = {n: [r["metrics"] for r in runs if r["window"]["variant"] == n and not r["window"]["warmup"]
                        and r["window"]["valid"] and r["metrics"]] for n in vnames}
     base = vnames[0]
@@ -664,6 +670,7 @@ def analyze_bundle(bdir: Path) -> dict:
         "runs": runs,
         "repeatability": rep,
         "comparisons": comparisons,
+        "system_load": sys_load,
         "caps": caps,
         "background": bg_all,
         "suspects": winsys.suspects(bg_all),

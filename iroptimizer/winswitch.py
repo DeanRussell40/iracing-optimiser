@@ -2,7 +2,7 @@
 of a power plan (core parking). Same rules as iniswitch and nvdrs: originals go to a journal on disk before the first
 change, every write is read back, and the next start puts back whatever a crash left changed.
 
-Keys: ("reg", "HKCU", path, name) -> DWORD (None = value absent); ("pcfg", scheme guid, subgroup, setting) -> int (AC).
+Keys: ("reg", "HKCU" | "HKLM", path, name) -> DWORD (None = value absent); ("pcfg", scheme guid, subgroup, setting) -> int (AC).
 """
 from __future__ import annotations
 
@@ -19,18 +19,30 @@ SUB_PROCESSOR = "54533251-82be-4824-96c1-47b60b740d00"
 CPMINCORES = "0cc5b647-c1df-4637-891a-dec35c318583"   # Processor performance core parking min cores (%)
 
 
-def _reg_get(path: str, name: str):
+def _hive(h: str):
+    import winreg
+    return winreg.HKEY_LOCAL_MACHINE if h == "HKLM" else winreg.HKEY_CURRENT_USER
+
+
+def _reg_get(path: str, name: str, hive: str = "HKCU"):
     import winreg
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as k:
+        with winreg.OpenKey(_hive(hive), path) as k:
             return int(winreg.QueryValueEx(k, name)[0])
     except OSError:
         return None
 
 
-def _reg_set(path: str, name: str, value):
+def _reg_set(path: str, name: str, value, hive: str = "HKCU"):
     import winreg
-    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, path) as k:
+    if value is None:  # nothing to delete if the key isn't there: don't create it
+        try:
+            k = winreg.OpenKey(_hive(hive), path, 0, winreg.KEY_SET_VALUE)
+        except OSError:
+            return
+    else:
+        k = winreg.CreateKey(_hive(hive), path)
+    with k:
         if value is None:
             try:
                 winreg.DeleteValue(k, name)
@@ -52,7 +64,7 @@ class Backend:
         if key[0] == "reg":
             if sys.platform != "win32":
                 raise OSError("Windows only.")
-            return _reg_get(key[2], key[3])
+            return _reg_get(key[2], key[3], key[1])
         out = self.powercfg("/query", key[1], key[2], key[3])
         m = re.search(r"Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)", out)
         if not m:
@@ -63,7 +75,7 @@ class Backend:
         if key[0] == "reg":
             if sys.platform != "win32":
                 raise OSError("Windows only.")
-            _reg_set(key[2], key[3], value)
+            _reg_set(key[2], key[3], value, key[1])
             return
         self.powercfg("/setacvalueindex", key[1], key[2], key[3], str(int(value)))
         self.powercfg("/setactive", key[1])
