@@ -26,6 +26,7 @@ TEST_KEYS = {
     "fxaa": ("nv:fxaa",), "enhance": ("nv:aa",), "mfaa": ("nv:mfaa",), "trms": ("nv:trms",), "trss": ("nv:trss",),
     "ao": ("nv:ao",), "rbar": ("nv:rbar",), "drvcap": ("nv:fps",), "vsync120": ("nv:vsync",), "gsync": ("nv:gsync",),
     "gamemode": ("win:gamemode",), "parking": ("win:parking",), "powerplan": ("win:plan",),
+    "priority": ("win:priority",),
     "workerboost": ("core:disable_worker_boost",), "preload": ("app:carPreloadAll",),
 }
 for _gid, _lab, _why, _keys in tuneall.QUALITY_GROUPS:
@@ -163,7 +164,10 @@ def build(graphics: dict, maxes: dict, nv: dict | None, win: dict, meas: dict) -
           row("win:gamemode", "Game Mode", None if win.get("gamemode") is None else
               ("On" if win.get("gamemode") else "Off")),
           row("win:hags", "Hardware GPU scheduling", None if win.get("hags") is None else
-              ("On" if win.get("hags") == 2 else "Off"))]
+              ("On" if win.get("hags") == 2 else "Off")),
+          row("win:priority", "iRacing priority", None if "priority" not in win else
+              ("High" if win.get("priority") == 3 else "Normal (Windows default)" if win.get("priority") is None
+               else f"Set to {win['priority']}"))]
     secs = [{"title": "iRacing", "rows": ir}, {"title": "NVIDIA (iRacing profile)", "rows": nvr},
             {"title": "Windows", "rows": wr}]
     counts: dict[str, int] = {}

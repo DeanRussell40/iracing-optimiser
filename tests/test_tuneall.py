@@ -352,3 +352,128 @@ def test_reflections_foliage_motionblur_from_comments(tmp_path):
     assert ids["reflections"].ini == {"NumDynamicCubemaps": "2"}
     assert ids["foliage"].ini == {"FoliageDetail": "2"} and ids["motionblur"].ini == {"MotionBlurDrivingCams": "1"}
     assert "headlights" not in ids  # already at the top
+
+
+# ------------------------------------------------------------------ v0.41: accuracy, apps, priority, DPC
+
+def _cmpn(label, verdict, a=100, b=100, noise=4.0, pa=10.0, pb=10.0):
+    d = (b - a) / a * 100
+    return {"variant": label, "verdict": verdict,
+            "metrics": {"low1_fps": {"a": a, "b": b, "noise_pct": noise, "delta_pct": d},
+                        "frametime_p99_ms": {"a": pa, "b": pb}}}
+
+
+def test_running_apps_become_paused_vs_running_candidates_never_kept():
+    c, sk = tuneall.candidates(flat(), {}, None, None, 240, running={"SimHubWPF.exe", "rtss.exe", "explorer.exe"})
+    bg = [x for x in c if x.kind == "background"]
+    assert [x.pause for x in bg] == [("simhubwpf.exe",)]
+    assert any("RivaTuner" in s["item"] for s in sk)  # never paused: its hook lives inside the sim
+    rows = {r["id"]: r for r in tuneall.judge([_cmpn(bg[0].label, "better", 100, 106)], c, 96)}
+    r = rows[bg[0].id]
+    assert not r["keep"] and r["cost"] and "Close it before racing" in r["line"] and "noise level ±4%" in r["line"]
+    s = tuneall.short_summary(list(rows.values()), [], None)
+    assert any(l.startswith("Your apps: SimHub costs") for l in s) and s[-1].startswith("To do: close SimHub")
+    assert tuneall.combined(c, list(rows.values())) is None
+
+
+def test_priority_candidate_only_when_not_already_high():
+    c, _ = tuneall.candidates(flat(), {}, None, None, 240, win_now={"priority": None})
+    p = [x for x in c if x.id == "priority"]
+    assert p and p[0].win == {tuneall.PRIORITY: 3} and p[0].kind == "system"
+    c, _ = tuneall.candidates(flat(), {}, None, None, 240, win_now={"priority": 3})
+    assert not [x for x in c if x.id == "priority"]
+    c, _ = tuneall.candidates(flat(), {}, None, None, 240, win_now={})  # couldn't read: not tried
+    assert not [x for x in c if x.id == "priority"]
+
+
+def test_close_calls_are_measured_again_and_disagreement_is_too_close_to_call():
+    c, _ = tuneall.candidates(flat(), {}, None, None, 240)
+    L = {x.id: x.label for x in c}
+    comps = [_cmpn(L["msaa"], "same", 100, 97), _cmpn(L["cars"], "same", 100, 100.5),
+             _cmpn(L["shaders"], "worse", 100, 80), _cmpn(L["cap120"], "same", 100, 103)]
+    rows = tuneall.judge(comps, c, 96)
+    close = tuneall.close_calls(rows, 96)
+    assert close[0] == "msaa"          # 1% low 97 against a 96 bar
+    assert "cap120" in close           # +3% against ±4% noise
+    assert "cars" not in close and "shaders" not in close
+    again = tuneall.judge([_cmpn(L["msaa"], "same", 100, 94), _cmpn(L["cap120"], "same", 100, 101)],
+                          [x for x in c if x.id in close], 96)
+    tuneall.settle(rows, again)
+    by = {r["id"]: r for r in rows}
+    assert not by["msaa"]["keep"] and by["msaa"]["too_close"] and "too close to call" in by["msaa"]["line"]
+    assert by["cap120"].get("checked_twice") and "Measured twice" in by["cap120"]["line"]
+    s = tuneall.short_summary(rows, [], None)
+    assert any(l.startswith("Too close to call") and "MSAA" in l for l in s)
+
+
+def test_summary_reports_noise_and_dpc():
+    s = tuneall.short_summary([], [], None, {"spread_pct": 6.0, "min": 103, "max": 109},
+                              {"dpc_pct": 0.4, "interrupt_pct": 0.2})
+    assert any("103 to 109" in l and "±3%" in l for l in s)
+    assert any(l.startswith("Driver time (DPC): 0.4%") for l in s)
+
+
+def test_hklm_keys_restore_through_the_journal(tmp_path):
+    from iroptimizer import winswitch
+
+    class B:
+        store = {}
+
+        def get(self, k):
+            return self.store.get(k)
+
+        def set(self, k, v):
+            if v is None:
+                self.store.pop(k, None)
+            else:
+                self.store[k] = v
+    b = B()
+    w = winswitch.WinSwitch(tmp_path, b)
+    w.set({tuneall.PRIORITY: 3})
+    assert b.store[tuneall.PRIORITY] == 3
+    assert winswitch.WinSwitch(tmp_path, b).restore() and tuneall.PRIORITY not in b.store
+
+
+def test_make_it_better_pauses_apps_checks_priority_and_puts_everything_back(tmp_path, drs):
+    d = tmp_path / "ini"
+    d.mkdir()
+    f = d / "rendererDX11Monitor.ini"
+    f.write_text(INI, encoding="utf-8")
+    sim = FakeSim(f)
+    calls = []
+
+    class Pauser:
+        def __init__(self, _d):
+            pass
+
+        def pause(self, names):
+            calls.append(("pause", tuple(names)))
+            return list(names)
+
+        def resume(self):
+            calls.append(("resume",))
+
+    class Win:
+        store = {}
+
+        def get(self, k):
+            return self.store.get(k)
+
+        def set(self, k, v):
+            if v is None:
+                self.store.pop(k, None)
+            else:
+                self.store[k] = v
+    api = make_api(tmp_path, sim_ctl=sim, sim_running=lambda: sim.running, drs_factory=drs, powercfg=FakePowercfg(),
+                   refresh=lambda: 240, pauser_factory=Pauser, win_backend=Win(),
+                   process_names=lambda: {"CrewChiefV4.exe"}, sim_priority=lambda: "normal")
+    r = api.start("tuneall", {"seconds": 0.6})
+    assert r["ok"], r
+    j = wait_done(api, timeout=180)
+    assert j["state"] == "done", j["logs"][-6:]
+    out = json.loads((tmp_path / "tune_all.json").read_text(encoding="utf-8"))
+    rows = {x["id"]: x for x in out["rows"]}
+    assert ("pause", ("crewchiefv4.exe",)) in calls and calls[-1] == ("resume",)
+    assert not rows["bg_crewchiefv4.exe"]["keep"]
+    assert rows["priority"]["verified"] == "NOT VERIFIED" and not rows["priority"]["keep"]  # sim stayed at normal
+    assert tuneall.PRIORITY not in Win.store and not Win.store.get(("reg",))  # put back

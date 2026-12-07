@@ -413,6 +413,16 @@ def summarize_background(samples: list[dict], t0: float | None = None, t1: float
     return sorted(rows, key=lambda r: -r["avg_cores"])[:top]
 
 
+def system_load(samples: list[dict], t0: float | None = None, t1: float | None = None) -> dict:
+    """Median whole-PC DPC and interrupt time (% of CPU) over a window. High values point at a driver."""
+    s = [x.get("sys") or {} for x in samples if (t0 is None or x["t"] >= t0) and (t1 is None or x["t"] < t1)]
+    out = {}
+    for k in ("dpc_pct", "interrupt_pct", "cpu_pct"):
+        v = sorted(x[k] for x in s if x.get(k) is not None)
+        out[k] = v[len(v) // 2] if v else None
+    return out
+
+
 def suspects(rows: list[dict], min_avg_cores: float = 0.05) -> list[str]:
     """Background apps worth testing with an A/B pause: busy and not part of Windows, the GPU driver or iRacing."""
     return [r["name"] for r in rows if not r["protected"] and r["name"].lower() not in HELPERS
